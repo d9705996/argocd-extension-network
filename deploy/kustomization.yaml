@@ -1,0 +1,9 @@
+# Backend of the Calico Argo CD extension, in the argocd namespace (and a Role
+# in calico-system): kubectl apply -k deploy
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - backend.yaml
+images:
+  - name: ghcr.io/kazmkorkmaz/argocd-extension-network/backend
+    newTag: v0.1.0

@@ -1,0 +1,68 @@
+# Argo CD Helm values for local development (chart: argo/argo-cd).
+dex:
+  enabled: false
+notifications:
+  enabled: false
+
+configs:
+  params:
+    server.insecure: true
+    # Required for the /extensions/calico/* proxy to the backend.
+    server.enable.proxy.extension: true
+  cm:
+    accounts.dev: login
+    extension.config: |
+      extensions:
+        - name: calico
+          backend:
+            services:
+              - url: http://calico-argocd-backend.argocd.svc.cluster.local:8080
+        # The whole cluster's map: a separate extension name, so Argo CD's own
+        # RBAC decides who may see it.
+        - name: calico-cluster
+          backend:
+            services:
+              - url: http://calico-argocd-backend.argocd.svc.cluster.local:8081
+  rbac:
+    policy.csv: |
+      p, role:admin, extensions, invoke, calico, allow
+      p, role:admin, extensions, invoke, calico-cluster, allow
+      p, role:readonly, extensions, invoke, calico, allow
+      # Demo user: sees the web and api applications only.
+      p, role:web-team, applications, get, default/web, allow
+      p, role:web-team, applications, get, default/api, allow
+      p, role:web-team, extensions, invoke, calico, allow
+      g, dev, role:web-team
+
+server:
+  # Dev install of the UI bundle: an init container copies it from a ConfigMap
+  # (created by hack/ui.sh) into /tmp/extensions. For a real install use the
+  # chart's server.extensions with the release tarball, see README.
+  initContainers:
+    - name: install-calico-extension
+      image: busybox:1.36
+      command:
+        - sh
+        - -c
+        - |
+          mkdir -p /tmp/extensions/resources/calico
+          if [ -f /src/extension-calico.js ]; then
+            cp /src/extension-calico.js /tmp/extensions/resources/calico/
+          else
+            echo "calico extension bundle not found, skipping"
+          fi
+      volumeMounts:
+        - name: calico-extension-files
+          mountPath: /tmp/extensions
+        - name: calico-extension-src
+          mountPath: /src
+  volumes:
+    - name: calico-extension-files
+      emptyDir: {}
+    - name: calico-extension-src
+      configMap:
+        name: calico-argocd-extension-ui
+        optional: true
+  volumeMounts:
+    - name: calico-extension-files
+      mountPath: /tmp/extensions

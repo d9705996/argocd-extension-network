@@ -1,0 +1,178 @@
+# Demo traffic and policies (not managed by Argo CD). What the map should show:
+#   web      -> api, internet
+#   api      -> db, payments
+#   payments -> internet; payments -> api is denied at egress
+#   legacy   -> api; legacy -> db is denied at ingress
+#   monitoring -> web, api, payments
+# A staged policy on api would also block legacy and monitoring.
+apiVersion: v1
+kind: Namespace
+metadata: {name: web}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: api}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: payments}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: db}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: legacy}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: monitoring}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: redis, namespace: db}
+spec:
+  serviceName: redis
+  selector: {matchLabels: {app: redis}}
+  template:
+    metadata: {labels: {app: redis}}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports: [{containerPort: 6379}]
+          resources: {requests: {cpu: 5m, memory: 16Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: redis, namespace: db}
+spec:
+  selector: {app: redis}
+  ports: [{name: redis, port: 6379}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: storefront, namespace: web}
+spec:
+  selector: {matchLabels: {app: storefront}}
+  template:
+    metadata: {labels: {app: storefront}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: traffic
+          image: busybox:1.36
+          resources: {requests: {cpu: 5m, memory: 8Mi}}
+          command: [sh, -c, "while true; do wget -qO- -T 2 http://api.api:9898/ >/dev/null; wget -qO- -T 3 http://example.com/ >/dev/null; sleep 3; done"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: worker, namespace: api}
+spec:
+  selector: {matchLabels: {app: worker}}
+  template:
+    metadata: {labels: {app: worker}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: traffic
+          image: busybox:1.36
+          resources: {requests: {cpu: 5m, memory: 8Mi}}
+          command: [sh, -c, "while true; do nc -z -w 2 redis.db 6379; wget -qO- -T 2 http://payments.payments:9898/ >/dev/null; sleep 3; done"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: settlement, namespace: payments}
+spec:
+  selector: {matchLabels: {app: settlement}}
+  template:
+    metadata: {labels: {app: settlement}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: traffic
+          image: busybox:1.36
+          resources: {requests: {cpu: 5m, memory: 8Mi}}
+          command: [sh, -c, "while true; do wget -qO- -T 3 http://example.com/ >/dev/null; wget -qO- -T 2 http://api.api:9898/ >/dev/null; sleep 5; done"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: reports, namespace: legacy}
+spec:
+  selector: {matchLabels: {app: reports}}
+  template:
+    metadata: {labels: {app: reports}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: traffic
+          image: busybox:1.36
+          resources: {requests: {cpu: 5m, memory: 8Mi}}
+          command: [sh, -c, "while true; do nc -z -w 2 redis.db 6379; wget -qO- -T 2 http://api.api:9898/ >/dev/null; sleep 5; done"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: scraper, namespace: monitoring}
+spec:
+  selector: {matchLabels: {app: scraper}}
+  template:
+    metadata: {labels: {app: scraper}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: traffic
+          image: busybox:1.36
+          resources: {requests: {cpu: 5m, memory: 8Mi}}
+          command: [sh, -c, "while true; do for a in web api payments; do wget -qO- -T 2 http://$a.$a:9898/metrics >/dev/null; done; sleep 10; done"]
+---
+# Only api may reach the database: legacy is denied at ingress. Nothing uses
+# the second rule: the "reporting" namespace is long gone.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: redis-from-api, namespace: db}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: api}}}]
+      ports: [{port: 6379}]
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: reporting}}}]
+      ports: [{port: 6379}]
+---
+# settlement may only use DNS and the internet: payments -> api is denied at egress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: settlement-egress, namespace: payments}
+spec:
+  podSelector: {matchLabels: {app: settlement}}
+  policyTypes: [Egress]
+  egress:
+    - to: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}}]
+      ports: [{port: 53, protocol: UDP}, {port: 53, protocol: TCP}]
+    - to: [{ipBlock: {cidr: 0.0.0.0/0, except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16]}}]
+---
+# Not enforced: what would happen if only web could call api?
+apiVersion: projectcalico.org/v3
+kind: StagedNetworkPolicy
+metadata: {name: api-from-web-only, namespace: api}
+spec:
+  selector: app.kubernetes.io/name == "api"
+  types: [Ingress]
+  ingress:
+    - action: Allow
+      protocol: TCP
+      source: {namespaceSelector: kubernetes.io/metadata.name == "web"}
+      destination: {ports: [9898]}
+---
+# Not enforced either, and ready to be: it permits all the traffic web gets.
+apiVersion: projectcalico.org/v3
+kind: StagedKubernetesNetworkPolicy
+metadata: {name: web-from-monitoring, namespace: web}
+spec:
+  stagedAction: Set
+  podSelector: {matchLabels: {app.kubernetes.io/name: web}}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+      ports: [{port: 9898, protocol: TCP}]

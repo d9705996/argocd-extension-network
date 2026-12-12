@@ -1,0 +1,38 @@
+# OPTIONAL: lets the backend show other clusters that are registered in Argo CD.
+#
+#   kubectl apply -f deploy/remote-clusters.yaml
+#   kubectl -n argocd set env deploy/calico-argocd-backend REMOTE_CLUSTERS=true
+#
+# Security: Kubernetes RBAC can't limit "list secrets" to a label, so this lets
+# the backend read every Secret in the Argo CD namespace. It only asks for those
+# labelled argocd.argoproj.io/secret-type=cluster. The credentials in them are
+# Argo CD's own, which usually have wide rights on the other clusters. The
+# backend uses them to list pods, namespaces, Services, service accounts and
+# network policies, to read Goldmane's client certificate and CA in
+# calico-system, and to forward a connection to the Goldmane pod. Keep the
+# NetworkPolicy in backend.yaml, so that only argocd-server can reach it.
+#
+# See "Other clusters" in the README for what the credentials must permit.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: calico-argocd-backend-clusters
+  namespace: argocd
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: calico-argocd-backend-clusters
+  namespace: argocd
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: calico-argocd-backend-clusters
+subjects:
+  - kind: ServiceAccount
+    name: calico-argocd-backend
+    namespace: argocd

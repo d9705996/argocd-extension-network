@@ -1,0 +1,38 @@
+# Argo CD Helm values (chart argo/argo-cd) to enable the Calico extension.
+# Merge into your own values. Install the backend first (deploy/).
+configs:
+  params:
+    # Required for the /extensions/* proxy to the backend.
+    server.enable.proxy.extension: true
+  cm:
+    extension.config: |
+      extensions:
+        # The traffic of one application's namespace.
+        - name: calico
+          backend:
+            services:
+              - url: http://calico-argocd-backend.argocd.svc.cluster.local:8080
+        # The traffic of the whole cluster.
+        - name: calico-cluster
+          backend:
+            services:
+              - url: http://calico-argocd-backend.argocd.svc.cluster.local:8081
+  rbac:
+    policy.csv: |
+      p, role:admin, extensions, invoke, calico, allow
+      p, role:admin, extensions, invoke, calico-cluster, allow
+      p, role:readonly, extensions, invoke, calico, allow
+
+server:
+  # The UI bundle, downloaded at startup by argocd-extension-installer.
+  extensions:
+    enabled: true
+    extensionList:
+      - name: extension-calico
+        env:
+          - name: EXTENSION_NAME
+            value: calico
+          - name: EXTENSION_URL
+            value: https://github.com/kazmkorkmaz/argocd-extension-network/releases/download/v0.1.0/extension-calico.tar
+          - name: EXTENSION_CHECKSUM_URL
+            value: https://github.com/kazmkorkmaz/argocd-extension-network/releases/download/v0.1.0/checksums.txt

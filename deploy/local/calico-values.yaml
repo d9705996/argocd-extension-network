@@ -1,0 +1,13 @@
+# tigera-operator Helm values for local development.
+installation:
+  enabled: true
+  cni:
+    type: Calico
+  calicoNetwork:
+    ipPools:
+      - cidr: 10.244.0.0/16   # minikube's pod CIDR
+        encapsulation: VXLAN
+goldmane:
+  enabled: true
+whisker:
+  enabled: true

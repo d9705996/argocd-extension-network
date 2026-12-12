@@ -1,0 +1,26 @@
+# Dependencies and build output
+node_modules/
+ui/dist/
+*.tar
+
+# Local dev: isolated helm repo cache (hack/common.sh)
+.cache/
+
+# Go
+backend/calico-argocd-backend
+*.test
+*.out
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# Local secrets, never commit
+*.kubeconfig
+kubeconfig*
+.env
+
+backend/*.exe

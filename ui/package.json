@@ -1,0 +1,21 @@
+{
+  "name": "calico-argocd-extension-ui",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "description": "Argo CD UI extension that maps the network traffic between namespaces, from Calico flow logs",
+  "scripts": {
+    "build": "webpack --mode production",
+    "build:dev": "webpack --mode development",
+    "watch": "webpack --mode development --watch",
+    "typecheck": "tsc --noEmit",
+    "package": "npm run build && tar -C dist -cf dist/extension-calico.tar resources"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.0",
+    "ts-loader": "^9.5.1",
+    "typescript": "^5.6.0",
+    "webpack": "^5.95.0",
+    "webpack-cli": "^5.1.4"
+  }
+}

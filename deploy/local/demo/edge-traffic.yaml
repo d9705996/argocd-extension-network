@@ -1,0 +1,77 @@
+# Demo traffic of the second cluster (hack/edge.sh). What its map should show:
+#   sensors -> web, internet; sensors -> vault is denied at ingress
+#   web     -> vault
+# It has a namespace "web" like the first cluster: the two must not mix.
+apiVersion: v1
+kind: Namespace
+metadata: {name: web}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: sensors}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: vault}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: store, namespace: vault}
+spec:
+  serviceName: store
+  selector: {matchLabels: {app: store}}
+  template:
+    metadata: {labels: {app: store}}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports: [{containerPort: 6379}]
+          resources: {requests: {cpu: 5m, memory: 16Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: store, namespace: vault}
+spec:
+  selector: {app: store}
+  ports: [{name: redis, port: 6379}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: sync, namespace: web}
+spec:
+  selector: {matchLabels: {app: sync}}
+  template:
+    metadata: {labels: {app: sync}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: traffic
+          image: busybox:1.36
+          resources: {requests: {cpu: 5m, memory: 8Mi}}
+          command: [sh, -c, "while true; do nc -z -w 2 store.vault 6379; sleep 5; done"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gateway, namespace: sensors}
+spec:
+  selector: {matchLabels: {app: gateway}}
+  template:
+    metadata: {labels: {app: gateway}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: traffic
+          image: busybox:1.36
+          resources: {requests: {cpu: 5m, memory: 8Mi}}
+          command: [sh, -c, "while true; do wget -qO- -T 2 http://web.web:9898/ >/dev/null; wget -qO- -T 3 http://example.com/ >/dev/null; nc -z -w 2 store.vault 6379; sleep 5; done"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: store-from-web, namespace: vault}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: web}}}]
+      ports: [{port: 6379}]

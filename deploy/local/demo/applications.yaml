@@ -1,0 +1,34 @@
+# Demo applications, deployed by Argo CD: one podinfo per namespace.
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: calico-demo
+  namespace: argocd
+spec:
+  goTemplate: true
+  generators:
+    - list:
+        elements:
+          - name: web
+          - name: api
+          - name: payments
+  template:
+    metadata:
+      name: "{{.name}}"
+    spec:
+      project: default
+      source:
+        repoURL: https://stefanprodan.github.io/podinfo
+        chart: podinfo
+        targetRevision: 6.7.1
+        helm:
+          releaseName: "{{.name}}"
+          valuesObject:
+            fullnameOverride: "{{.name}}"
+            resources: {requests: {cpu: 5m, memory: 16Mi}}
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: "{{.name}}"
+      syncPolicy:
+        automated: {prune: true, selfHeal: true}
+        syncOptions: [CreateNamespace=true]

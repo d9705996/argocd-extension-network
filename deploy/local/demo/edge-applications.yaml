@@ -1,0 +1,23 @@
+# An application that Argo CD deploys to the second cluster (hack/edge.sh).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: web-edge
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://stefanprodan.github.io/podinfo
+    chart: podinfo
+    targetRevision: 6.7.1
+    helm:
+      releaseName: web
+      valuesObject:
+        fullnameOverride: web
+        resources: {requests: {cpu: 5m, memory: 16Mi}}
+  destination:
+    name: edge
+    namespace: web
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true]

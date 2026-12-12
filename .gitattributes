@@ -1,0 +1,6 @@
+# LF everywhere: the scripts and manifests run in Linux containers and shells,
+# also when checked out on Windows (core.autocrlf=true).
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.png binary
+*.tar binary

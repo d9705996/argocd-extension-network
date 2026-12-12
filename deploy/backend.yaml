@@ -1,0 +1,192 @@
+# Backend for the Calico Argo CD extension. Deploy into the Argo CD namespace.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: calico-argocd-backend
+  namespace: argocd
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: calico-argocd-backend
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    verbs: [get]
+  # For the Access and Policies views: which policy selects which pods, and
+  # what it permits. Read only; no Secrets or ConfigMaps.
+  - apiGroups: [""]
+    resources: [pods, namespaces, services, serviceaccounts]
+    verbs: [list]
+  - apiGroups: [networking.k8s.io]
+    resources: [networkpolicies]
+    verbs: [list]
+  - apiGroups: [policy.networking.k8s.io]
+    resources: [clusternetworkpolicies]
+    verbs: [list]
+  - apiGroups: [projectcalico.org]
+    resources: [networksets, globalnetworksets, stagedkubernetesnetworkpolicies]
+    verbs: [list]
+  # Calico's API server checks access to tiers (get) and to the policies in
+  # them (tier.*) in addition to the policies themselves.
+  - apiGroups: [projectcalico.org]
+    resources: [tiers]
+    verbs: [get, list]
+  - apiGroups: [projectcalico.org]
+    resources:
+      - networkpolicies
+      - globalnetworkpolicies
+      - stagednetworkpolicies
+      - stagedglobalnetworkpolicies
+      - tier.networkpolicies
+      - tier.globalnetworkpolicies
+      - tier.stagednetworkpolicies
+      - tier.stagedglobalnetworkpolicies
+    verbs: [list]
+  # The API server's address, for suggested egress policies.
+  - apiGroups: [discovery.k8s.io]
+    resources: [endpointslices]
+    resourceNames: [kubernetes]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: calico-argocd-backend
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: calico-argocd-backend
+subjects:
+  - kind: ServiceAccount
+    name: calico-argocd-backend
+    namespace: argocd
+---
+# Goldmane only accepts clients with a certificate signed by the Tigera
+# operator. The backend reads the one the operator issued to Whisker's backend
+# (this Secret only, by name), and the CA bundle to verify Goldmane.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: calico-argocd-backend
+  namespace: calico-system
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [whisker-backend-key-pair]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [goldmane-ca-bundle]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: calico-argocd-backend
+  namespace: calico-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: calico-argocd-backend
+subjects:
+  - kind: ServiceAccount
+    name: calico-argocd-backend
+    namespace: argocd
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: calico-argocd-backend
+  namespace: argocd
+  labels:
+    app.kubernetes.io/name: calico-argocd-backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: calico-argocd-backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: calico-argocd-backend
+    spec:
+      serviceAccountName: calico-argocd-backend
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: backend
+          image: ghcr.io/kazmkorkmaz/argocd-extension-network/backend:v0.1.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: app
+              containerPort: 8080
+            - name: cluster
+              containerPort: 8081
+          env:
+            - name: GOLDMANE_ADDR
+              value: goldmane.calico-system.svc.cluster.local:7443
+            # The cluster this backend runs in, as Argo CD destinations name
+            # it. For other clusters, see remote-clusters.yaml.
+            - name: ALLOWED_CLUSTER_URLS
+              value: https://kubernetes.default.svc
+            - name: ALLOWED_CLUSTER_NAMES
+              value: in-cluster
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: app
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: app
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: calico-argocd-backend
+  namespace: argocd
+spec:
+  selector:
+    app.kubernetes.io/name: calico-argocd-backend
+  ports:
+    - name: app
+      port: 8080
+      targetPort: app
+    - name: cluster
+      port: 8081
+      targetPort: cluster
+---
+# The backend trusts the Argocd-* headers set by argocd-server's proxy, so only
+# argocd-server may reach it. Calico enforces this.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: calico-argocd-backend
+  namespace: argocd
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: calico-argocd-backend
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: argocd-server
+      ports:
+        - port: 8080
+        - port: 8081
