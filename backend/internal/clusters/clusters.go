@@ -16,14 +16,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/kazmkorkmaz/argocd-extension-network/backend/internal/goldmane"
 	pb "github.com/kazmkorkmaz/argocd-extension-network/backend/internal/goldmane/proto"
 	"github.com/kazmkorkmaz/argocd-extension-network/backend/internal/kube"
 )
 
 var (
 	// ErrRemoteDisabled: the destination is another cluster and those are off.
-	ErrRemoteDisabled = errors.New("only Argo CD's own cluster is shown, because remote clusters are not enabled in the Calico extension's backend")
+	ErrRemoteDisabled = errors.New("only Argo CD's own cluster is shown, because remote clusters are not enabled in the extension's backend")
 	// ErrUnknownCluster: no Argo CD cluster secret matches the destination.
 	ErrUnknownCluster = errors.New("the cluster is not registered in Argo CD")
 	// ErrCredentials: the cluster secret can't be used.
@@ -46,7 +45,7 @@ type Cluster struct {
 	ID    string // "" for the backend's own, else the name of the cluster secret
 	Name  string // as Argo CD names it
 	Kube  kube.Getter
-	Flows Lister
+	Flows Source
 }
 
 // Registry resolves destinations. Safe for concurrent use.
@@ -58,7 +57,7 @@ type Registry struct {
 	Remote    bool
 	Namespace string // Argo CD's, where its cluster secrets are
 	// Connect builds a remote cluster's clients.
-	Connect func(server string, cfg kube.RemoteConfig) (kube.Getter, Lister, error)
+	Connect func(server string, cfg kube.RemoteConfig) (kube.Getter, Source, error)
 
 	mu      sync.Mutex
 	fetched time.Time
@@ -168,19 +167,5 @@ func (c remote) close() {
 		if f, ok := c.cluster.Flows.(interface{ Close() error }); ok {
 			_ = f.Close()
 		}
-	}
-}
-
-// Connect reaches Goldmane through the cluster's API server.
-func Connect(cfg goldmane.Config) func(string, kube.RemoteConfig) (kube.Getter, Lister, error) {
-	return func(server string, rc kube.RemoteConfig) (kube.Getter, Lister, error) {
-		k, err := kube.NewRemote(server, rc)
-		if err != nil {
-			return nil, nil, err
-		}
-		own := cfg
-		own.Dial = goldmane.ForwardTo(k, cfg.Namespace)
-		g, err := goldmane.New(own, k)
-		return k, g, err
 	}
 }

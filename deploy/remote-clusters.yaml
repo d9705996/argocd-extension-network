@@ -9,7 +9,8 @@
 # Argo CD's own, which usually have wide rights on the other clusters. The
 # backend uses them to list pods, namespaces, Services, service accounts and
 # network policies, to read Goldmane's client certificate and CA in
-# calico-system, and to forward a connection to the Goldmane pod. Keep the
+# calico-system or Cilium's settings in kube-system, and to forward a connection
+# to the pod of Goldmane or Hubble Relay. Keep the
 # NetworkPolicy in backend.yaml, so that only argocd-server can reach it.
 #
 # See "Other clusters" in the README for what the credentials must permit.

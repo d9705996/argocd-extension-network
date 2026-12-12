@@ -27,7 +27,7 @@ export interface Policy {
   name: string;
   tier?: string;
   direction: Direction;
-  action: 'allow' | 'deny';
+  action: 'allow' | 'deny' | 'audit'; // audit: denies, but Cilium's audit mode lets it through
   implicit?: boolean; // no rule matched
 }
 
@@ -42,20 +42,27 @@ export interface Link {
   wouldDeny: number;
   bytesSent: number;
   bytesRecv: number;
+  noReply?: boolean;
+  domains?: string[]; // what internet addresses were looked up as (Cilium)
+  unnamed?: boolean; // and some without a name
   deniedAt?: Direction[];
   policies: Policy[];
   staged?: Policy[];
   open?: Direction[];
 }
 
+export type CNI = 'calico' | 'cilium';
+
 export interface MapResponse {
   scope: 'cluster' | 'namespace';
   cluster: string; // as Argo CD names it
+  cni: CNI;
   namespace?: string;
   window: string;
   start: string;
   end: string;
   since: string; // the oldest traffic there is
+  until?: string; // set while Hubble Relay is out of reach: the last traffic
   links: Link[];
   truncated: boolean;
 }
@@ -120,6 +127,7 @@ export interface PolicyReport {
 }
 
 export interface AccessResponse {
+  cni: CNI;
   start: string;
   since: string;
   truncated: boolean;
@@ -135,7 +143,7 @@ export interface Suggestion {
   workload: string;
   direction: Direction;
   name: string;
-  staged: string;
+  staged: string; // empty on Cilium, which has no staged policies
   enforced: string;
   warnings: string[];
   covered: string[];

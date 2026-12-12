@@ -2,9 +2,9 @@ import * as React from 'react';
 import { AccessView, PoliciesView } from './access';
 import { AccessSource, ClusterGroup, Loadable, appAccess, appLink, clusterAccess, linkKey, useAppMap, useClusterMap, useClusters, useLoad } from './api';
 import { NetworkMap, STATE_LABEL, Selection, StateMark } from './map';
-import { Filter, Graph, MapEdge, STATES, State, buildGraph, bytes, compact, endpointLabel, filterLinks, isStaged, isSystem, noReply, nodeId, policyLabel, portLabel, split, worst } from './model';
+import { CNI_NAME, Filter, Graph, MapEdge, STATES, State, buildGraph, bytes, compact, endpointLabel, filterLinks, isStaged, isSystem, noReply, nodeId, policyLabel, portLabel, split, worst } from './model';
 import { Styles } from './styles';
-import { AccessResponse, Application, Endpoint, Link, Pair } from './types';
+import { AccessResponse, Application, CNI, Endpoint, Link, Pair } from './types';
 
 const WINDOWS = ['5m', '15m', '1h', '6h', '24h'];
 type View = 'map' | 'matrix' | 'table' | 'access' | 'policies';
@@ -32,9 +32,11 @@ export function ClusterPage() {
     <Explorer
       title='Network'
       state={state}
+      cni={d?.cni}
       links={d?.links}
       start={d?.start}
       since={d?.since}
+      until={d?.until}
       truncated={d?.truncated}
       notes={notes}
       apps={d?.apps}
@@ -60,9 +62,11 @@ export function AppPage({ application }: { application: Application }) {
     <Explorer
       title={`Network · ${application.spec.destination?.namespace || application.metadata.name}${state.data && state.data.cluster !== 'in-cluster' ? ` on ${state.data.cluster}` : ''}`}
       state={state}
+      cni={state.data?.cni}
       links={state.data?.links}
       start={state.data?.start}
       since={state.data?.since}
+      until={state.data?.until}
       truncated={state.data?.truncated}
       access={appAccess(application)}
       focus={state.data?.namespace}
@@ -75,9 +79,11 @@ export function AppPage({ application }: { application: Application }) {
 function Explorer(props: {
   title: string;
   state: Pick<Loadable<unknown>, 'loading' | 'error' | 'updatedAt' | 'reload'>;
+  cni?: CNI;
   links?: Link[];
   start?: string;
   since?: string;
+  until?: string;
   truncated?: boolean;
   access?: AccessSource;
   complete?: boolean; // the whole cluster
@@ -144,7 +150,7 @@ function Explorer(props: {
             </select>
           </label>
         )}
-        <span className='cal-muted'>Traffic seen by Calico, last {props.window}</span>
+        <span className='cal-muted'>Traffic{props.cni ? ` seen by ${CNI_NAME[props.cni]}` : ''}, last {props.window}</span>
         <span style={{ flex: 1 }} />
         {state.updatedAt && <span className='cal-muted'>updated {state.updatedAt.toLocaleTimeString()}</span>}
         <button className='cal-btn' onClick={state.reload} disabled={state.loading} title='Reload now' aria-label='Reload now'>
@@ -161,7 +167,7 @@ function Explorer(props: {
               key={s}
               className={`cal-chip${filter.state === s ? ' cal-chip--on' : ''}`}
               aria-pressed={filter.state === s}
-              title={s === 'staged' ? 'By a staged policy once it is enforced, or by a policy that is newer than the connection' : undefined}
+              title={s === 'staged' ? 'By a staged policy once it is enforced, by a policy that is newer than the connection, or without Cilium’s audit mode' : undefined}
               onClick={() => setFilter({ ...filter, state: s })}>
               {s !== 'all' && <StateMark state={s} />}
               {s === 'all' ? 'All' : s === 'staged' ? 'Would be denied' : STATE_LABEL[s]} <b>{s === 'all' ? inScope.length : count(s)}</b>
@@ -180,7 +186,7 @@ function Explorer(props: {
             Only {filter.only.replace(/^ns:/, '').replace(/:(from|to)$/, '')} <i className='fa fa-times' />
           </button>
         )}
-        <label className='cal-switch' title='Traffic of kube-*, calico-* and tigera-* namespaces, of the nodes and to the Kubernetes API. Denied traffic is always shown.'>
+        <label className='cal-switch' title='Traffic of kube-*, calico-*, tigera-* and cilium-* namespaces, of the nodes and to the Kubernetes API. Denied traffic is always shown.'>
           <input type='checkbox' checked={filter.system} onChange={(e) => setFilter({ ...filter, system: e.target.checked })} /> System traffic
           {!comparing && !filter.system && hidden > 0 ? ` (${hidden} hidden)` : ''}
         </label>
@@ -203,9 +209,17 @@ function Explorer(props: {
         </div>
       )}
 
+      {props.until && (
+        <div className='cal-notice'>
+          <i className='fa fa-exclamation-triangle' /> Hubble Relay can’t be reached. Traffic after {new Date(props.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} is missing.
+        </div>
+      )}
       {late && (
         <div className='cal-notice'>
-          <i className='fa fa-info-circle' /> There is no traffic from before {late}. Calico keeps it in memory, so it starts over when Goldmane restarts
+          <i className='fa fa-info-circle' /> There is no traffic from before {late}.{' '}
+          {props.cni === 'cilium'
+            ? 'Cilium keeps no history, so it is collected from when the extension first looked at this cluster'
+            : 'Calico keeps it in memory, so it starts over when Goldmane restarts'}
           {comparing && ': “never used” means since then'}.
         </div>
       )}
@@ -456,6 +470,8 @@ const PAGE = 200;
 export function LinkTable({ links }: { links: Link[] }) {
   const [limit, setLimit] = React.useState(PAGE);
   // Problems first, then by traffic (the backend's order).
+  // Only Calico counts bytes.
+  const data = links.some((l) => l.bytesSent + l.bytesRecv > 0);
   const sorted = React.useMemo(() => [...links].sort((a, b) => STATES.indexOf(worst(a)) - STATES.indexOf(worst(b))), [links]);
   return (
     <>
@@ -467,7 +483,7 @@ export function LinkTable({ links }: { links: Link[] }) {
             <th>To</th>
             <th>Port</th>
             <th className='cal-right'>Connections</th>
-            <th className='cal-right'>Data</th>
+            {data && <th className='cal-right'>Data</th>}
             <th>Decided by</th>
           </tr>
         </thead>
@@ -487,12 +503,18 @@ export function LinkTable({ links }: { links: Link[] }) {
               <td>
                 <End e={l.to} />
                 {l.service && <div className='cal-muted'>via service {l.service}</div>}
+                {(l.domains || []).map((d) => (
+                  <div key={d} className='cal-muted'>
+                    {d}
+                  </div>
+                ))}
+                {l.domains && l.unnamed && <div className='cal-muted'>and addresses without a name</div>}
               </td>
               <td className='cal-nowrap'>{portLabel(l)}</td>
               <td className='cal-right' title={`${l.allowed} allowed, ${l.denied} denied`}>
                 {compact(l.allowed + l.denied)}
               </td>
-              <td className='cal-right cal-nowrap'>{l.allowed > 0 ? bytes(l.bytesSent + l.bytesRecv) : '—'}</td>
+              {data && <td className='cal-right cal-nowrap'>{l.allowed > 0 ? bytes(l.bytesSent + l.bytesRecv) : '—'}</td>}
               <td>
                 <Decision link={l} />
               </td>
@@ -529,13 +551,13 @@ function Decision({ link: l }: { link: Link }) {
       ))}
       {(l.staged || []).map((p, i) => (
         <div key={`s${i}`}>
-          <StateMark state='staged' /> {p.direction} {policyLabel(p)} {isStaged(p) ? 'would deny it' : 'denies new connections; these are older than the policy'}
+          <StateMark state='staged' /> {p.direction} {policyLabel(p)} {isStaged(p) ? 'would deny it' : p.action === 'audit' ? 'denies it, but audit mode lets it through' : 'denies new connections; these are older than the policy'}
           {p.implicit && <span className='cal-muted'> (no rule allows it)</span>}
         </div>
       ))}
       {noReply(l) && (
         <div>
-          <i className='fa fa-question-circle' /> Allowed, but no reply: the Service may have no ready pods, or something outside Calico drops it
+          <i className='fa fa-question-circle' /> Allowed, but no reply: the Service may have no ready pods, or something else on the way drops it
         </div>
       )}
       {(l.open || []).map((d) => (

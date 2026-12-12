@@ -131,3 +131,38 @@ func (p *podConn) SetWriteDeadline(t time.Time) error { return p.ws.SetWriteDead
 func (p *podConn) SetDeadline(t time.Time) error {
 	return errors.Join(p.SetReadDeadline(t), p.SetWriteDeadline(t))
 }
+
+// Forwarder is a cluster whose pods can be reached through its API server.
+type Forwarder interface {
+	Getter
+	DialPod(ctx context.Context, namespace, pod string, port int) (net.Conn, error)
+}
+
+// DialReady forwards to a ready pod with a label, or returns ErrNotFound. A new
+// pod is looked up for every connection, so its restart only costs one.
+func DialReady(ctx context.Context, k Forwarder, namespace, label string, port int) (net.Conn, error) {
+	var pods struct {
+		Items []struct {
+			Metadata struct {
+				Name string `json:"name"`
+			} `json:"metadata"`
+			Status struct {
+				Conditions []struct {
+					Type   string `json:"type"`
+					Status string `json:"status"`
+				} `json:"conditions"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := k.Get(ctx, "/api/v1/namespaces/"+url.PathEscape(namespace)+"/pods?labelSelector="+url.QueryEscape(label), &pods); err != nil {
+		return nil, err
+	}
+	for _, p := range pods.Items {
+		for _, c := range p.Status.Conditions {
+			if c.Type == "Ready" && c.Status == "True" {
+				return k.DialPod(ctx, namespace, p.Metadata.Name, port)
+			}
+		}
+	}
+	return nil, ErrNotFound
+}

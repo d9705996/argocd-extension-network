@@ -30,6 +30,7 @@ import (
 	"github.com/kazmkorkmaz/argocd-extension-network/backend/internal/clusters"
 	"github.com/kazmkorkmaz/argocd-extension-network/backend/internal/flows"
 	"github.com/kazmkorkmaz/argocd-extension-network/backend/internal/goldmane"
+	"github.com/kazmkorkmaz/argocd-extension-network/backend/internal/hubble"
 	"github.com/kazmkorkmaz/argocd-extension-network/backend/internal/kube"
 	"github.com/kazmkorkmaz/argocd-extension-network/backend/internal/policy"
 )
@@ -46,7 +47,7 @@ const (
 	maxLinks    = 5000             // per response
 )
 
-// Goldmane keeps 24 hours of flows.
+// Goldmane keeps 24 hours of flows, and so does package hubble.
 var windows = map[string]time.Duration{
 	"5m": 5 * time.Minute, "15m": 15 * time.Minute, "1h": time.Hour, "6h": 6 * time.Hour, "24h": 24 * time.Hour,
 }
@@ -73,6 +74,7 @@ type state struct {
 	// happens once however many ask.
 	policyMu sync.Mutex
 	snapshot *policy.Snapshot
+	cni      string // of snapshot
 	analyses map[string]*analysis
 }
 
@@ -106,9 +108,11 @@ type analysis struct {
 // entry is the cluster's map for one window. Waiters share one query.
 type entry struct {
 	ready     chan struct{}
+	cni       string
 	start     time.Time
 	end       time.Time
-	since     time.Time // the oldest flow's start
+	since     time.Time  // the oldest flow's start
+	until     *time.Time // see Response
 	links     []flows.Link
 	hits      map[flows.Hit]int64
 	truncated bool
@@ -120,13 +124,16 @@ type Response struct {
 	// end in Namespace are included.
 	Scope     string    `json:"scope"`
 	Cluster   string    `json:"cluster"`
+	CNI       string    `json:"cni"` // calico or cilium
 	Namespace string    `json:"namespace,omitempty"`
 	Window    string    `json:"window"`
 	Start     time.Time `json:"start"`
 	End       time.Time `json:"end"`
-	// The oldest traffic there is. Goldmane keeps flows in memory, so after a
-	// restart it knows less than the window asks for.
-	Since time.Time    `json:"since"`
+	// The oldest traffic there is. Flows are kept in memory, by Goldmane or (for
+	// Cilium) by the backend, so after a restart there is less than asked for.
+	Since time.Time `json:"since"`
+	// Set while Hubble Relay is out of reach: when the last traffic was seen.
+	Until *time.Time   `json:"until,omitempty"`
 	Links []flows.Link `json:"links"`
 	// More flows or links exist than the response holds.
 	Truncated bool `json:"truncated"`
@@ -136,6 +143,7 @@ type Response struct {
 type AccessResponse struct {
 	Scope     string    `json:"scope"`
 	Cluster   string    `json:"cluster"`
+	CNI       string    `json:"cni"` // calico or cilium
 	Namespace string    `json:"namespace,omitempty"`
 	Window    string    `json:"window"`
 	Start     time.Time `json:"start"`
@@ -246,9 +254,14 @@ func (s *state) flows(w http.ResponseWriter, r *http.Request) (*entry, string, b
 	e, err := s.load(r.Context(), window, d)
 	if err != nil {
 		s.log.Error("list flows", "window", window, "err", err)
-		msg := "could not read flow logs from Goldmane (see the backend's log)"
-		if errors.Is(err, goldmane.ErrNotRunning) {
+		msg := "could not read the cluster's flows (see the backend's log)"
+		switch {
+		case errors.Is(err, goldmane.ErrNotRunning):
 			msg = "Goldmane is not running on the cluster " + s.Name + ". The extension needs Calico installed by the Tigera operator, with Goldmane and Whisker enabled"
+		case errors.Is(err, hubble.ErrNotRunning):
+			msg = "Hubble Relay is not running on the cluster " + s.Name + ". With Cilium, the extension needs hubble.relay.enabled=true in its Helm values"
+		case errors.Is(err, clusters.ErrNoNetwork):
+			msg = "Neither Calico nor Cilium was found on the cluster " + s.Name
 		}
 		fail(w, http.StatusBadGateway, msg)
 		return nil, "", false
@@ -256,16 +269,25 @@ func (s *state) flows(w http.ResponseWriter, r *http.Request) (*entry, string, b
 	return e, window, true
 }
 
-// policies reads the cluster's workloads and policies, at most snapshotTTL
-// old. The caller holds policyMu.
-func (s *state) policies(w http.ResponseWriter) (*policy.Snapshot, bool) {
-	if s.snapshot != nil && time.Since(s.snapshot.At) < snapshotTTL {
-		return s.snapshot, true
+// read returns the cluster's workloads and policies, at most snapshotTTL old.
+// The caller holds policyMu.
+func (s *state) read(cni string) (*policy.Snapshot, error) {
+	if s.snapshot != nil && s.cni == cni && time.Since(s.snapshot.At) < snapshotTTL {
+		return s.snapshot, nil
 	}
 	// Not the request's context: the result is for everyone.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	snap, err := policy.Load(ctx, s.Kube)
+	snap, err := policy.Load(ctx, s.Kube, cni)
+	if err == nil {
+		s.snapshot, s.cni = snap, cni
+	}
+	return snap, err
+}
+
+// policies is read for a request. The caller holds policyMu.
+func (s *state) policies(w http.ResponseWriter, cni string) (*policy.Snapshot, bool) {
+	snap, err := s.read(cni)
 	if err != nil {
 		s.log.Error("read policies", "err", err)
 		msg := "could not read the cluster's network policies (see the backend's log)"
@@ -275,7 +297,6 @@ func (s *state) policies(w http.ResponseWriter) (*policy.Snapshot, bool) {
 		fail(w, http.StatusBadGateway, msg)
 		return nil, false
 	}
-	s.snapshot = snap
 	return snap, true
 }
 
@@ -292,14 +313,14 @@ func (s *state) serveAccess(w http.ResponseWriter, r *http.Request, ns string) {
 		result = result.ForNamespace(ns)
 	}
 	writeJSON(w, http.StatusOK, AccessResponse{
-		Scope: scopeName(ns), Cluster: s.Name, Namespace: ns, Window: window, Start: e.start, End: e.end, Since: e.since, Truncated: e.truncated, Analysis: result,
+		Scope: scopeName(ns), Cluster: s.Name, CNI: e.cni, Namespace: ns, Window: window, Start: e.start, End: e.end, Since: e.since, Truncated: e.truncated, Analysis: result,
 	})
 }
 
 func (s *state) analyze(w http.ResponseWriter, e *entry, window string) (*policy.Analysis, bool) {
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
-	snap, ok := s.policies(w)
+	snap, ok := s.policies(w, e.cni)
 	if !ok {
 		return nil, false
 	}
@@ -327,7 +348,7 @@ func (s *state) serveSuggest(w http.ResponseWriter, r *http.Request, ns string) 
 	}
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
-	if snap, ok := s.policies(w); ok {
+	if snap, ok := s.policies(w, e.cni); ok {
 		writeJSON(w, http.StatusOK, map[string]any{
 			"window": window, "truncated": e.truncated, "suggestions": snap.Suggest(q.Get("namespace"), q.Get("workload"), window, e.links),
 		})
@@ -339,7 +360,7 @@ func (s *state) serveMap(w http.ResponseWriter, r *http.Request, ns string) {
 	if !ok {
 		return
 	}
-	resp := Response{Scope: scopeName(ns), Cluster: s.Name, Namespace: ns, Window: window, Start: e.start, End: e.end, Since: e.since, Links: e.links, Truncated: e.truncated}
+	resp := Response{Scope: scopeName(ns), Cluster: s.Name, CNI: e.cni, Namespace: ns, Window: window, Start: e.start, End: e.end, Since: e.since, Until: e.until, Links: e.links, Truncated: e.truncated}
 	if ns != "" {
 		resp.Links = flows.ForNamespace(resp.Links, ns)
 	}
@@ -350,7 +371,7 @@ func (s *state) serveMap(w http.ResponseWriter, r *http.Request, ns string) {
 }
 
 // load returns the cluster's links for a window, at most cacheTTL old. However
-// many users and applications ask, Goldmane gets one query per window.
+// many users and applications ask, there is one query per window.
 func (s *state) load(ctx context.Context, window string, d time.Duration) (*entry, error) {
 	s.mu.Lock()
 	e := s.cache[window]
@@ -377,18 +398,28 @@ func (s *state) fill(e *entry) {
 	// Not the request's context: others may be waiting for the result.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	raw, truncated, err := s.Flows.List(ctx, e.start, e.end)
+	t, err := s.Flows.Traffic(ctx, e.start, e.end)
 	if err != nil {
 		e.err = err
 		return
 	}
-	e.since = e.end
-	for _, f := range raw {
-		if t := time.Unix(f.GetStartTime(), 0); t.Before(e.since) {
-			e.since = t
-		}
+	e.cni, e.links, e.hits, e.since, e.truncated = t.CNI, t.Links, t.Hits, t.Since, t.Truncated
+	if !t.Until.IsZero() {
+		e.until = &t.Until
 	}
-	e.links, e.hits, e.truncated = flows.Build(raw), flows.Hits(raw), truncated
+	if e.since.IsZero() || e.since.After(e.end) {
+		e.since = e.end
+	}
+	if e.cni == flows.Cilium && len(e.links) > 0 {
+		s.policyMu.Lock()
+		defer s.policyMu.Unlock()
+		snap, err := s.read(e.cni)
+		if err != nil { // the map is still worth showing
+			s.log.Warn("read policies to explain denials", "err", err)
+			return
+		}
+		snap.Explain(e.links)
+	}
 }
 
 func (e *entry) done() bool {

@@ -159,8 +159,9 @@ for name, path, app in [
     check(f"dev may not read {name}", status in (401, 403), f"{status} {body}")
 
 # --- the second cluster (hack/edge.sh), if there is one
-status, _ = call("GET", "/api/v1/applications/web-edge", admin)
-if status == 200:
+_, body = call("GET", "/api/v1/clusters", admin)
+registered = {c["name"] for c in body["items"]}
+if "edge" in registered:
     status, edge = call("GET", CLUSTER, admin, app="web-edge")
     check("admin reads the edge cluster's map", status == 200 and edge["cluster"] == "edge", f"{status} {edge}")
     if status == 200:
@@ -182,5 +183,26 @@ if status == 200:
     for path in (MAP, CLUSTER):
         status, body = call("GET", path, dev, app="web-edge")
         check("dev may not read the edge cluster", status in (401, 403), f"{status} {body}")
+
+# --- the cluster with Cilium (hack/cilium.sh), if there is one
+if "cilium" in registered:
+    status, body = call("GET", CLUSTER, admin, app="catalog")
+    check("admin reads the Cilium cluster's map", status == 200 and body["cni"] == "cilium", f"{status} {body}")
+    if status == 200:
+        seen = {(node(l["from"]), node(l["to"]), l["port"], "denied" if l["denied"] else "allowed"): l for l in body["links"]}
+        for want in [("storefront", "catalog", 9898, "allowed"), ("storefront", "public", 80, "allowed"), ("catalog", "orders", 6379, "allowed"), ("scanner", "catalog", 9898, "denied"), ("storefront", "orders", 6379, "denied")]:
+            check(f"  cilium: {want[0]} -> {want[1]}:{want[2]} is {want[3]}", want in seen and (want[3] == "allowed" or seen[want]["allowed"] == 0), list(seen))
+        by = lambda k: [(p["name"], p.get("implicit", False)) for p in seen[k]["policies"] if p["action"] == "deny"]
+        check("  cilium: denied by the rule that says so", by(("scanner", "catalog", 9898, "denied")) == [("no-scanners", False)], seen)
+        check("  cilium: denied because no rule allows it", by(("storefront", "orders", 6379, "denied")) == [("queue-from-catalog", True)], seen)
+        check("  cilium: the internet address has its name", seen[("storefront", "public", 80, "allowed")].get("domains") == ["example.com"], seen)
+    status, body = call("GET", CLUSTER_ACCESS, admin, app="catalog")
+    rules = {p["name"]: [r["hits"] > 0 for r in p["rules"]] for p in body["policies"]} if status == 200 else {}
+    check("cilium: web-egress uses all rules but the address range", rules.get("web-egress") == [True, True, True, False], f"{status} {rules}")
+    queue = [r for r in body["incoming"] if r["workload"] == "queue"] if status == 200 else []
+    check("cilium: two workloads may connect to queue, one does", [(r["allowed"], r["unused"]) for r in queue] == [(2, 1)], queue)
+    check("cilium: no traffic that the analysis says is impossible", status == 200 and not [u for r in body["incoming"] for u in r["users"] if u.get("closed")], body)
+    status, body = call("GET", MAP, dev, app="catalog")
+    check("dev may not read the Cilium cluster", status in (401, 403), f"{status} {body}")
 
 sys.exit(1 if failed else 0)

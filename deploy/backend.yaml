@@ -1,4 +1,5 @@
-# Backend for the Calico Argo CD extension. Deploy into the Argo CD namespace.
+# Backend for the network Argo CD extension. Deploy into the Argo CD namespace,
+# together with calico.yaml or cilium.yaml for the cluster's network plugin.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -14,7 +15,8 @@ rules:
     resources: [applications]
     verbs: [get]
   # For the Access and Policies views: which policy selects which pods, and
-  # what it permits. Read only; no Secrets or ConfigMaps.
+  # what it permits. Pods also tell which network plugin runs. Read only; no
+  # Secrets or ConfigMaps.
   - apiGroups: [""]
     resources: [pods, namespaces, services, serviceaccounts]
     verbs: [list]
@@ -43,6 +45,9 @@ rules:
       - tier.stagednetworkpolicies
       - tier.stagedglobalnetworkpolicies
     verbs: [list]
+  - apiGroups: [cilium.io]
+    resources: [ciliumnetworkpolicies, ciliumclusterwidenetworkpolicies, ciliumcidrgroups]
+    verbs: [list]
   # The API server's address, for suggested egress policies.
   - apiGroups: [discovery.k8s.io]
     resources: [endpointslices]
@@ -56,38 +61,6 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: calico-argocd-backend
-subjects:
-  - kind: ServiceAccount
-    name: calico-argocd-backend
-    namespace: argocd
----
-# Goldmane only accepts clients with a certificate signed by the Tigera
-# operator. The backend reads the one the operator issued to Whisker's backend
-# (this Secret only, by name), and the CA bundle to verify Goldmane.
-apiVersion: rbac.authorization.k8s.io/v1
-kind: Role
-metadata:
-  name: calico-argocd-backend
-  namespace: calico-system
-rules:
-  - apiGroups: [""]
-    resources: [secrets]
-    resourceNames: [whisker-backend-key-pair]
-    verbs: [get]
-  - apiGroups: [""]
-    resources: [configmaps]
-    resourceNames: [goldmane-ca-bundle]
-    verbs: [get]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
-metadata:
-  name: calico-argocd-backend
-  namespace: calico-system
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: Role
   name: calico-argocd-backend
 subjects:
   - kind: ServiceAccount
@@ -171,7 +144,7 @@ spec:
       targetPort: cluster
 ---
 # The backend trusts the Argocd-* headers set by argocd-server's proxy, so only
-# argocd-server may reach it. Calico enforces this.
+# argocd-server may reach it. Calico and Cilium enforce this.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

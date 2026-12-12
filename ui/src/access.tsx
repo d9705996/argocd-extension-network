@@ -325,6 +325,7 @@ function Suggest({ source, window, namespace, workload, direction }: Props & { n
     );
   };
   const s = result.s;
+  const staged = !!s?.staged && mode === 'staged';
   const what = direction === 'ingress' ? 'connects to' : 'is reached by';
   return (
     <div className='cal-suggest'>
@@ -334,8 +335,8 @@ function Suggest({ source, window, namespace, workload, direction }: Props & { n
         <>
           <p className='cal-muted'>
             {direction === 'ingress'
-              ? `A NetworkPolicy that permits only what connected to ${workload} in the last ${window}.`
-              : `A NetworkPolicy that permits only what ${workload} connected to in the last ${window}, and DNS.`}
+              ? `A network policy that permits only what connected to ${workload} in the last ${window}.`
+              : `A network policy that permits only what ${workload} connected to in the last ${window}, and DNS.`}
           </p>
           <button className='cal-btn' onClick={load} disabled={result.loading}>
             {result.loading ? 'Writing…' : 'Suggest a policy'}
@@ -345,8 +346,8 @@ function Suggest({ source, window, namespace, workload, direction }: Props & { n
         <>
           {s.covered.length > 0 && (
             <p>
-              {s.covered.join(', ')} already {s.covered.length === 1 ? 'applies' : 'apply'} here. Policies of the same tier add up, so this one would not
-              narrow what they permit: use it to replace them.
+              {s.covered.join(', ')} already {s.covered.length === 1 ? 'applies' : 'apply'} here. Policies{s.staged ? ' of the same tier' : ''} add up, so this one
+              would not narrow what they permit: use it to replace them.
             </p>
           )}
           {s.trying.length > 0 && <p>Already staged: {s.trying.join(', ')}. See the Policies view for what it would deny.</p>}
@@ -358,11 +359,11 @@ function Suggest({ source, window, namespace, workload, direction }: Props & { n
             </ul>
           )}
           <div className='cal-toolbar'>
-            <Seg value={mode} options={[['staged', 'Try it (staged)'], ['enforced', 'Enforce']]} onChange={(v) => setMode(v as 'staged' | 'enforced')} />
+            {s.staged && <Seg value={mode} options={[['staged', 'Try it (staged)'], ['enforced', 'Enforce']]} onChange={(v) => setMode(v as 'staged' | 'enforced')} />}
             <button
               className='cal-btn'
               onClick={() =>
-                copy(s[mode]).then((ok) => {
+                copy(staged ? s.staged : s.enforced).then((ok) => {
                   setCopied(ok);
                   globalThis.setTimeout(() => setCopied(false), 2000);
                 })
@@ -371,12 +372,13 @@ function Suggest({ source, window, namespace, workload, direction }: Props & { n
             </button>
           </div>
           <p className='cal-muted'>
-            {mode === 'staged'
+            {staged
               ? 'Commit it to the application’s repository. It blocks nothing; the Policies view then shows what it would deny.'
               : `Enforcing it blocks everything else that ${what} ${workload}, including jobs that did not run in the last ${window}.`}
+            {!s.staged && ' Cilium has no staged policies. Its policy audit mode, set per pod or for the whole cluster, shows what would be denied without blocking it.'}
           </p>
           <pre className='cal-yaml' tabIndex={0}>
-            {s[mode]}
+            {staged ? s.staged : s.enforced}
           </pre>
         </>
       )}
@@ -432,7 +434,7 @@ export function PoliciesView({ state, window, search, system }: Props) {
           onChange={setFilter}
           options={[
             ['all', 'All policies', shown.length],
-            ['staged', 'Staged', shown.filter(kinds.staged).length],
+            ...(data.cni === 'cilium' ? [] : [['staged', 'Staged', shown.filter(kinds.staged).length] as [PolicyFilter, string, number]]),
             ['unused', 'With unused rules', shown.filter(kinds.unused).length],
             ['nothing', 'Select no pods', shown.filter(kinds.nothing).length],
           ]}

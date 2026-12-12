@@ -1,4 +1,6 @@
-import { Endpoint, Link, Policy } from './types';
+import { CNI, Endpoint, Link, Policy } from './types';
+
+export const CNI_NAME: Record<CNI, string> = { calico: 'Calico', cilium: 'Cilium' };
 
 // What happened to the traffic. One pair of namespaces can have all three.
 export type State = 'allowed' | 'staged' | 'denied';
@@ -33,8 +35,8 @@ export interface Graph {
   edges: MapEdge[];
 }
 
-// Namespaces of Kubernetes and Calico themselves.
-const SYSTEM = /^(kube-.*|calico-.*|tigera-.*)$/;
+// Namespaces of Kubernetes, Calico and Cilium themselves.
+const SYSTEM = /^(kube-.*|calico-.*|tigera-.*|cilium(-.*)?)$/;
 export const isSystem = (ns?: string) => !!ns && SYSTEM.test(ns);
 
 const EXTERNAL_LABEL: Record<string, string> = { public: 'Internet', private: 'Private network', host: 'Cluster nodes', kubeapi: 'Kubernetes API' };
@@ -70,8 +72,8 @@ export function worst(l: Link): State {
 }
 
 // Allowed by every policy, yet nothing came back: typically a Service without
-// ready pods, or a firewall outside Calico's reach.
-export const noReply = (l: Link) => l.proto === 'TCP' && l.allowed > 0 && l.bytesRecv === 0;
+// ready pods, or a firewall on the way.
+export const noReply = (l: Link) => !!l.noReply;
 
 export interface Filter {
   state: 'all' | State;
@@ -91,7 +93,7 @@ export function filterLinks(links: Link[], f: Filter): Link[] {
     if (f.state !== 'all' && split(l)[f.state] === 0) return false;
     if (!q) return true;
     const policies = [...l.policies, ...(l.staged || [])].map((p) => p.name);
-    return [l.from.namespace, endpointLabel(l.from), l.to.namespace, endpointLabel(l.to), l.service, String(l.port), ...policies].some((v) =>
+    return [l.from.namespace, endpointLabel(l.from), l.to.namespace, endpointLabel(l.to), l.service, String(l.port), ...(l.domains || []), ...policies].some((v) =>
       (v || '').toLowerCase().includes(q),
     );
   });
@@ -143,7 +145,6 @@ export function portLabel(l: Link): string {
 
 const KIND: Record<string, string> = {
   CalicoNetworkPolicy: 'Calico NetworkPolicy',
-  StagedKubernetesNetworkPolicy: 'StagedKubernetesNetworkPolicy',
 };
 
 // Otherwise an enforced policy that is newer than the connection.
@@ -157,7 +158,9 @@ export function policyLabel(p: Policy): string {
 // "web-5c767686d-" -> "web", as the backend names workloads.
 export function workloadOfPod(generateName?: string, name?: string): string {
   if (!generateName) return name || '';
-  return generateName.replace(/-$/, '').replace(/-[bcdfghjklmnpqrstvwxz2456789]{6,10}$/, '');
+  const base = generateName.replace(/-$/, '');
+  if (/-\d{8,10}$/.test(base)) return base.replace(/-\d{8,10}$/, ''); // a CronJob's
+  return base.replace(/-[bcdfghjklmnpqrstvwxz2456789]{6,10}$/, '');
 }
 
 export function compact(n: number): string {

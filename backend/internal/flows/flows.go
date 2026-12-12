@@ -1,4 +1,5 @@
 // Package flows turns Goldmane's flow logs into the links of a network map.
+// Cilium's flows become links in package hubble.
 //
 // Calico reports a connection between two pods twice: once where it leaves
 // (reporter Src, egress policies) and once where it arrives (reporter Dst,
@@ -7,13 +8,35 @@
 package flows
 
 import (
+	"net/netip"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	pb "github.com/kazmkorkmaz/argocd-extension-network/backend/internal/goldmane/proto"
 )
+
+// The network plugins whose flows can be read.
+const (
+	Calico = "calico"
+	Cilium = "cilium"
+)
+
+// Traffic is what a cluster's network plugin saw in a window.
+type Traffic struct {
+	CNI   string
+	Links []Link
+	// Connections per rule. Only Calico reports rules.
+	Hits map[Hit]int64
+	// The oldest traffic there is, zero if none.
+	Since time.Time
+	// Set while there is no connection: when the last traffic was seen.
+	Until time.Time
+	// More traffic passed than Links tells.
+	Truncated bool
+}
 
 // Endpoint types.
 const (
@@ -40,7 +63,8 @@ type Policy struct {
 	Name      string `json:"name"`
 	Tier      string `json:"tier,omitempty"`
 	Direction string `json:"direction"` // egress or ingress
-	Action    string `json:"action"`    // allow or deny
+	// allow or deny; audit: denies, but Cilium's audit mode lets it through.
+	Action string `json:"action"`
 	// No rule matched: the traffic was dropped because the policy selects the
 	// endpoint and nothing allowed the connection.
 	Implicit bool `json:"implicit,omitempty"`
@@ -60,8 +84,21 @@ type Link struct {
 	// is enforced, or by an enforced policy that is newer than the connection
 	// (Calico lets established connections live on). Staged tells which.
 	WouldDeny int64 `json:"wouldDeny"`
+	// Only Calico counts bytes.
 	BytesSent int64 `json:"bytesSent"` // from -> to
 	BytesRecv int64 `json:"bytesRecv"` // to -> from
+
+	// Allowed, but nothing came back: a Service without ready pods, or
+	// something else on the way drops it.
+	NoReply bool `json:"noReply,omitempty"`
+	// Names that internet addresses were looked up by, where Cilium knows
+	// them. Unnamed: there was traffic to addresses without one as well.
+	Domains []string `json:"domains,omitempty"`
+	Unnamed bool     `json:"unnamed,omitempty"`
+	// Addresses outside the cluster, where Cilium's flows have them, to tell
+	// which rule matched. MoreAddrs: there were too many to keep.
+	Addrs     []netip.Addr `json:"-"`
+	MoreAddrs bool         `json:"-"`
 
 	DeniedAt []string `json:"deniedAt,omitempty"` // egress, ingress
 	Policies []Policy `json:"policies"`           // that decided
@@ -115,6 +152,12 @@ func Build(in []*pb.Flow) []Link {
 	for _, a := range byKey {
 		out = append(out, a.finish())
 	}
+	Sort(out)
+	return out
+}
+
+// Sort orders links by traffic.
+func Sort(out []Link) {
 	sort.Slice(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		if x, y := a.Allowed+a.Denied, b.Allowed+b.Denied; x != y {
@@ -125,7 +168,6 @@ func Build(in []*pb.Flow) []Link {
 		}
 		return a.Port < b.Port
 	})
-	return out
 }
 
 func (a *agg) add(f *pb.Flow) {
@@ -173,13 +215,14 @@ func (a *agg) finish() Link {
 	}
 	l.WouldDeny = min(max(a.src.wouldDeny, a.dst.wouldDeny), l.Allowed)
 	l.BytesSent, l.BytesRecv = max(a.src.sent, a.dst.sent), max(a.src.recv, a.dst.recv)
+	l.NoReply = l.Proto == "TCP" && l.Allowed > 0 && l.BytesRecv == 0
 	if a.src.denied > 0 {
 		l.DeniedAt = append(l.DeniedAt, "egress")
 	}
 	if a.dst.denied > 0 {
 		l.DeniedAt = append(l.DeniedAt, "ingress")
 	}
-	l.Policies, l.Staged = policyList(a.policies), policyList(a.staged)
+	l.Policies, l.Staged = PolicyList(a.policies), PolicyList(a.staged)
 	if l.Policies == nil {
 		l.Policies = []Policy{}
 	}
@@ -248,6 +291,9 @@ func endpoint(t pb.EndpointType, namespace, name string) Endpoint {
 // no 0, 1 or 3.
 var templateHash = regexp.MustCompile(`-[bcdfghjklmnpqrstvwxz2456789]{6,10}$`)
 
+// A CronJob names its Jobs after the time they were due, in minutes.
+var cronTime = regexp.MustCompile(`-\d{8,10}$`)
+
 // WorkloadName turns a pod name prefix ("web-5c767686d-*") into the name of
 // the workload that created the pods ("web").
 func WorkloadName(s string) string {
@@ -255,7 +301,31 @@ func WorkloadName(s string) string {
 	if !generated {
 		return s // a pod without a controller
 	}
+	if cronTime.MatchString(base) {
+		return cronTime.ReplaceAllString(base, "")
+	}
 	return templateHash.ReplaceAllString(base, "")
+}
+
+// PrivateNets are the ranges that don't belong to the internet.
+var PrivateNets = []netip.Prefix{
+	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"),
+	netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("fe80::/10"),
+}
+
+// Outside is the endpoint for an address outside the cluster.
+func Outside(ip string) Endpoint {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return Endpoint{Type: Private}
+	}
+	for _, p := range PrivateNets {
+		if p.Contains(a.Unmap()) {
+			return Endpoint{Type: Private}
+		}
+	}
+	return Endpoint{Type: Public}
 }
 
 // ForNamespace keeps the links that start or end in a namespace.
@@ -269,7 +339,8 @@ func ForNamespace(links []Link, ns string) []Link {
 	return out
 }
 
-func policyList(set map[Policy]bool) []Policy {
+// PolicyList orders policies, those that deny first.
+func PolicyList(set map[Policy]bool) []Policy {
 	var out []Policy
 	for p := range set {
 		out = append(out, p)

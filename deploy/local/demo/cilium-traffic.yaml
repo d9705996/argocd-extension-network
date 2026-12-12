@@ -1,0 +1,125 @@
+# Demo traffic of the Cilium cluster (hack/cilium.sh). What its map should show:
+#   storefront -> catalog, internet (example.com only, by name)
+#   storefront -> orders is denied at ingress: no rule permits it
+#   catalog    -> orders
+#   scanner    -> catalog is denied at ingress by an explicit deny rule
+#   operator   -> the Kubernetes API
+apiVersion: v1
+kind: Namespace
+metadata: {name: storefront}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: catalog}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: orders}
+---
+apiVersion: v1
+kind: Namespace
+metadata: {name: scanner}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: queue, namespace: orders}
+spec:
+  serviceName: queue
+  selector: {matchLabels: {app: queue}}
+  template:
+    metadata: {labels: {app: queue}}
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          ports: [{containerPort: 6379, name: redis}]
+          resources: {requests: {cpu: 5m, memory: 16Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: queue, namespace: orders}
+spec:
+  selector: {app: queue}
+  ports: [{name: redis, port: 6379}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: sync, namespace: catalog}
+spec:
+  selector: {matchLabels: {app: sync}}
+  template:
+    metadata: {labels: {app: sync}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: traffic
+          image: busybox:1.36
+          resources: {requests: {cpu: 5m, memory: 8Mi}}
+          # The second one keeps a connection open: it must not look unused.
+          command: [sh, -c, "(while true; do (while sleep 5; do echo PING; done) | nc queue.orders 6379 >/dev/null; sleep 5; done) & while true; do nc -z -w 2 queue.orders 6379; sleep 5; done"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: web, namespace: storefront}
+spec:
+  selector: {matchLabels: {app: web}}
+  template:
+    metadata: {labels: {app: web}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: traffic
+          image: busybox:1.36
+          resources: {requests: {cpu: 5m, memory: 8Mi}}
+          command: [sh, -c, "while true; do wget -qO- -T 2 http://catalog.catalog:9898/ >/dev/null; wget -qO- -T 3 http://example.com/ >/dev/null; nc -z -w 2 queue.orders 6379; sleep 5; done"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: scan, namespace: scanner}
+spec:
+  selector: {matchLabels: {app: scan}}
+  template:
+    metadata: {labels: {app: scan}}
+    spec:
+      terminationGracePeriodSeconds: 1
+      containers:
+        - name: traffic
+          image: busybox:1.36
+          resources: {requests: {cpu: 5m, memory: 8Mi}}
+          command: [sh, -c, "while true; do nc -z -w 2 catalog.catalog 9898; nc -z -w 2 kubernetes.default 443; sleep 5; done"]
+---
+# A plain Kubernetes policy: Cilium enforces these too.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: queue-from-catalog, namespace: orders}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: catalog}}}]
+      ports: [{port: 6379}]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata: {name: web-egress, namespace: storefront}
+spec:
+  endpointSelector: {matchLabels: {app: web}}
+  egress:
+    - toEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": kube-system, k8s-app: kube-dns}}]
+      toPorts: [{ports: [{port: "53", protocol: ANY}], rules: {dns: [{matchPattern: "*"}]}}]
+    - toFQDNs: [{matchName: example.com}]
+      toPorts: [{ports: [{port: "80", protocol: TCP}]}]
+    - toEndpoints:
+        - matchLabels: {"k8s:io.kubernetes.pod.namespace": catalog}
+        - matchLabels: {"k8s:io.kubernetes.pod.namespace": orders}
+    - toCIDR: [203.0.113.0/24] # nobody uses it
+---
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata: {name: no-scanners}
+spec:
+  description: Adds a denial without turning on default deny.
+  endpointSelector: {matchLabels: {"k8s:io.kubernetes.pod.namespace": catalog}}
+  enableDefaultDeny: {ingress: false}
+  ingressDeny:
+    - fromEndpoints: [{matchLabels: {"k8s:io.kubernetes.pod.namespace": scanner}}]

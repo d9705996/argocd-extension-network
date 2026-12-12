@@ -266,6 +266,30 @@ func (s LabelSelector) String() string {
 	return strings.Join(parts, " && ")
 }
 
+// Match returns the selector as a function.
+func (s LabelSelector) Match() Selector {
+	return func(l map[string]string) bool {
+		if !subset(s.MatchLabels, l) {
+			return false
+		}
+		for _, e := range s.MatchExpressions {
+			v, ok := l[e.Key]
+			switch e.Operator {
+			case "In":
+				ok = ok && slices.Contains(e.Values, v)
+			case "NotIn":
+				ok = !ok || !slices.Contains(e.Values, v)
+			case "DoesNotExist":
+				ok = !ok
+			}
+			if !ok {
+				return false
+			}
+		}
+		return true
+	}
+}
+
 func sortedKeys[V any](m map[string]V) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {

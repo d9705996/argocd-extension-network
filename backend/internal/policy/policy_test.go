@@ -62,7 +62,7 @@ func demo(policies cluster) cluster {
 
 func load(t *testing.T, c cluster) *Snapshot {
 	t.Helper()
-	s, err := Load(context.Background(), c)
+	s, err := Load(context.Background(), c, flows.Calico)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -311,7 +311,7 @@ func BenchmarkAnalyze(b *testing.B) {
 		c["/api/v1/pods"] = append(c["/api/v1/pods"], podJSON("web", fmt.Sprintf("app%d", i), "10.1.0.1", 8080))
 		c[knpPath] = append(c[knpPath], knp("web", fmt.Sprintf("p%d", i), fmt.Sprintf(`{"podSelector":{"matchLabels":{"app":"app%d"}},"ingress":[{"from":[{"podSelector":{}}]}]}`, i)))
 	}
-	s, err := Load(context.Background(), c)
+	s, err := Load(context.Background(), c, flows.Calico)
 	if err != nil {
 		b.Fatal(err)
 	}

@@ -36,26 +36,24 @@ func run(log *slog.Logger) error {
 		Secret:     env("GOLDMANE_CLIENT_SECRET", "whisker-backend-key-pair"),
 		CAConfig:   env("GOLDMANE_CA_CONFIGMAP", "goldmane-ca-bundle"),
 	}
-	gc, err := goldmane.New(cfg, kc)
-	if err != nil {
-		return err
-	}
+	local := clusters.Local(kc, cfg, os.Getenv("HUBBLE_ADDR"), log)
 	if v := os.Getenv("ALLOWED_EXEC_COMMANDS"); v != "" {
 		kube.AllowedExecCommands = server.ParseList(v)
 	}
 	registry := &clusters.Registry{
-		Local:      &clusters.Cluster{Name: server.InClusterName, Kube: kc, Flows: gc},
+		Local:      &clusters.Cluster{Name: server.InClusterName, Kube: kc, Flows: local},
 		LocalURLs:  server.ParseList(env("ALLOWED_CLUSTER_URLS", server.InClusterURL)),
 		LocalNames: server.ParseList(env("ALLOWED_CLUSTER_NAMES", server.InClusterName)),
 		Remote:     os.Getenv("REMOTE_CLUSTERS") == "true",
 		Namespace:  env("ARGOCD_NAMESPACE", "argocd"),
-		Connect:    clusters.Connect(cfg),
+		Connect:    clusters.Connect(cfg, log),
 	}
 	s := &server.Server{Kube: kc, Clusters: registry, Log: log}
 	log.Info("config", "remoteClusters", registry.Remote, "goldmane", cfg.Addr, "clientSecret", cfg.Namespace+"/"+cfg.Secret)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	go local.Warm(ctx)
 	errs := make(chan error, 2)
 	var servers []*http.Server
 	for _, l := range []struct {

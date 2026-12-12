@@ -47,40 +47,17 @@ type Config struct {
 // ErrNotRunning: the cluster has no Goldmane, or no certificate for it.
 var ErrNotRunning = errors.New("Goldmane is not running")
 
-// Forwarder is a cluster whose pods can be reached through its API server.
-type Forwarder interface {
-	kube.Getter
-	DialPod(ctx context.Context, namespace, pod string, port int) (net.Conn, error)
-}
+// Label of Goldmane's pods.
+const Label = "k8s-app=goldmane"
 
-// ForwardTo returns a Dial that forwards to a ready Goldmane pod. A new pod is
-// looked up for every connection, so a restart of Goldmane only costs one.
-func ForwardTo(k Forwarder, namespace string) func(context.Context) (net.Conn, error) {
+// ForwardTo returns a Dial that forwards to a ready Goldmane pod.
+func ForwardTo(k kube.Forwarder, namespace string) func(context.Context) (net.Conn, error) {
 	return func(ctx context.Context) (net.Conn, error) {
-		var pods struct {
-			Items []struct {
-				Metadata struct {
-					Name string `json:"name"`
-				} `json:"metadata"`
-				Status struct {
-					Conditions []struct {
-						Type   string `json:"type"`
-						Status string `json:"status"`
-					} `json:"conditions"`
-				} `json:"status"`
-			} `json:"items"`
+		conn, err := kube.DialReady(ctx, k, namespace, Label, port)
+		if errors.Is(err, kube.ErrNotFound) {
+			return nil, ErrNotRunning
 		}
-		if err := k.Get(ctx, "/api/v1/namespaces/"+url.PathEscape(namespace)+"/pods?labelSelector="+url.QueryEscape("k8s-app=goldmane"), &pods); err != nil {
-			return nil, err
-		}
-		for _, p := range pods.Items {
-			for _, c := range p.Status.Conditions {
-				if c.Type == "Ready" && c.Status == "True" {
-					return k.DialPod(ctx, namespace, p.Metadata.Name, port)
-				}
-			}
-		}
-		return nil, ErrNotRunning
+		return conn, err
 	}
 }
 

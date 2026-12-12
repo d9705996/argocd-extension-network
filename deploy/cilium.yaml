@@ -1,0 +1,26 @@
+# For a cluster with Cilium: its settings, such as the policy enforcement mode.
+# Hubble Relay itself needs no credentials.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: calico-argocd-backend
+  namespace: kube-system
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [cilium-config]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: calico-argocd-backend
+  namespace: kube-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: calico-argocd-backend
+subjects:
+  - kind: ServiceAccount
+    name: calico-argocd-backend
+    namespace: argocd

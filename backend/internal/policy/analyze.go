@@ -116,6 +116,10 @@ type RuleReport struct {
 func (s *Snapshot) Analyze(links []flows.Link, hits map[flows.Hit]int64) *Analysis {
 	a := &Analysis{Incoming: []Incoming{}, Outgoing: []Outgoing{}, Policies: []Report{}, Notes: s.Notes}
 
+	if s.cilium {
+		hits = s.ciliumHits(links)
+	}
+
 	// Who did connect to whom.
 	type target struct {
 		w    *Workload

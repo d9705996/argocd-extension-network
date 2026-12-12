@@ -1,0 +1,6 @@
+# Cilium for the local demo (hack/cilium.sh).
+operator: {replicas: 1}
+ipam: {mode: kubernetes}
+envoy: {enabled: false} # one pod less; the agent runs Envoy itself
+hubble:
+  relay: {enabled: true} # required by the extension

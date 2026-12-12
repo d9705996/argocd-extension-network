@@ -66,7 +66,7 @@ func newServer(f *fakeFlows) *Server {
 	return &Server{
 		Kube: k,
 		Clusters: &clusters.Registry{
-			Local:     &clusters.Cluster{Name: InClusterName, Kube: k, Flows: f},
+			Local:     &clusters.Cluster{Name: InClusterName, Kube: k, Flows: clusters.Goldmane{Lister: f}},
 			LocalURLs: ParseList(InClusterURL), LocalNames: ParseList(InClusterName), Namespace: "argocd",
 		},
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -205,11 +205,11 @@ func withRemote(t *testing.T, f remoteFlows) *Server {
 	s.Kube.(fakeKube)[clusterSecrets] = `{"items":[{"metadata":{"name":"cluster-edge"},"data":{
 		"name":"` + b64("edge") + `","server":"` + b64("https://10.0.0.1") + `","config":"` + b64(`{"bearerToken":"t"}`) + `"}}]}`
 	s.Clusters.Remote = true
-	s.Clusters.Connect = func(server string, cfg kube.RemoteConfig) (kube.Getter, clusters.Lister, error) {
+	s.Clusters.Connect = func(server string, cfg kube.RemoteConfig) (kube.Getter, clusters.Source, error) {
 		if server != "https://10.0.0.1" || cfg.BearerToken != "t" {
 			t.Errorf("connect to %s with %+v", server, cfg)
 		}
-		return fakeKube{}, f, nil
+		return fakeKube{}, clusters.Goldmane{Lister: f}, nil
 	}
 	return s
 }

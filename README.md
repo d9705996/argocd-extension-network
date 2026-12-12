@@ -1,8 +1,8 @@
 # argocd-extension-network
 
-Which namespaces talk to each other, what leaves the cluster, what gets denied, and **what is permitted but never used**: Calico's flow logs compared with your network policies, inside the Argo CD UI.
+Which namespaces talk to each other, what leaves the cluster, what gets denied, and **what is permitted but never used**: the traffic that Calico or Cilium saw, compared with your network policies, inside the Argo CD UI.
 
-> Community project, not affiliated with the Argo or Calico projects. Not released yet: see [Installation](#installation).
+> Works with [Calico](#requirements) and [Cilium](#cilium). Community project, not affiliated with the Argo, Calico or Cilium projects. Not released yet: see [Installation](#installation).
 
 ![Network map](docs/screenshots/map.png)
 
@@ -29,11 +29,11 @@ Which namespaces talk to each other, what leaves the cluster, what gets denied, 
 ### How to read it
 
 - **The map shows traffic that happened, not what is permitted.** For that, see Access, or "Permitted but unused" in the matrix.
-- **"Never used" is only as good as the window.** Goldmane remembers 24 hours at most, and nothing from before its last restart; the page says when its data starts. A monthly job looks unused.
-- **Denied at ingress / egress:** which end dropped it. Calico reports a connection at both ends, and one that the destination drops is *allowed* in the source's report. The backend reads both.
-- **Would be denied** has two causes, told apart in the "Decided by" column: a [staged policy](https://docs.tigera.io/calico/latest/network-policy/staged-network-policies) that would deny it once enforced, or an enforced policy that is newer than the connection, which then breaks when it reconnects.
-- **Allowed, but no reply:** no policy stops it, yet nothing came back. Typically a Service without ready pods. These show as "Private network", because Calico only sees the Service's address.
-- **Private network / Internet:** addresses outside the cluster. Calico's flow logs say no more than that.
+- **"Never used" is only as good as the window.** It is 24 hours at most, and nothing from before the last restart of Goldmane (Calico) or of the extension's backend (Cilium); the page says when its data starts. A monthly job looks unused.
+- **Denied at ingress / egress:** which end dropped it. Calico and Cilium report a connection at both ends, and one that the destination drops is *allowed* in the source's report. The backend reads both.
+- **Would be denied** has these causes, told apart in the "Decided by" column: a [staged policy](https://docs.tigera.io/calico/latest/network-policy/staged-network-policies) that would deny it once enforced, or an enforced policy that is newer than the connection, which then breaks when it reconnects. On Cilium: a policy in audit mode.
+- **Allowed, but no reply:** no policy stops it, yet nothing came back. Typically a Service without ready pods. With Calico these show as "Private network", because it only sees the Service's address.
+- **Private network / Internet:** addresses outside the cluster. Calico's flow logs say no more than that. Cilium adds the DNS name for pods whose policy has a `dns` rule.
 
 ### From open to closed
 
@@ -44,19 +44,21 @@ Which namespaces talk to each other, what leaves the cluster, what gets denied, 
 
 The extension never changes a policy itself.
 
+On Cilium there are no staged policies: instead of steps 2 to 4, commit the policy, put the pods in [policy audit mode](https://docs.cilium.io/en/stable/security/policy-creation/), and leave audit mode once "Would be denied" stays empty.
+
 ### How access is calculated
 
-The backend evaluates Kubernetes NetworkPolicies and Calico's NetworkPolicies and GlobalNetworkPolicies, with tiers, order, `Pass`, network sets, named ports and service accounts, for every pair of workloads and every known port (declared by a container, targeted by a Service, or seen in traffic). Both ends count: the source's egress and the destination's ingress policies. One pod stands for all pods of a workload.
+The backend evaluates Kubernetes NetworkPolicies, [Cilium's policies](#cilium), and Calico's NetworkPolicies and GlobalNetworkPolicies, with tiers, order, `Pass`, network sets, named ports and service accounts, for every pair of workloads and every known port (declared by a container, targeted by a Service, or seen in traffic). Both ends count: the source's egress and the destination's ingress policies. One pod stands for all pods of a workload.
 
 - Not evaluated: ClusterNetworkPolicy, HTTP matches, source ports, and Calico rules that narrow down the policy's own pods. The page says so when the cluster has them.
-- Pods on the host's network are not policed by Calico and are left out, as are connections from a pod's own node (probes, `kubectl port-forward`), which Calico always permits and doesn't log.
+- Pods on the host's network are left out, since pod policies don't apply to them, as are connections from a pod's own node (probes, `kubectl port-forward`), which are always permitted.
 - "From outside: permitted" is about policies only. Something must also expose the workload.
 - Rules are counted by their position. After reordering a policy's rules, counts are mixed up until the window has passed.
 
 ## How it works
 
 ```
-browser ──► argocd-server ──(proxy extension, RBAC checked)──► calico-argocd-backend ──► Goldmane
+browser ──► argocd-server ──(proxy extension, RBAC checked)──► calico-argocd-backend ──► Goldmane or Hubble Relay
             /extensions/calico/api/v1/map                        :8080 one namespace       (gRPC, mTLS)
             /extensions/calico-cluster/api/v1/map                :8081 whole cluster
                                         .../access, .../suggest      └──► Kubernetes API (policies, pods)
@@ -64,17 +66,31 @@ browser ──► argocd-server ──(proxy extension, RBAC checked)──► c
 
 [Goldmane](https://docs.tigera.io/calico/latest/observability/flow-logs-api) is Calico's flow log API (tech preview as of writing). It keeps 24 hours in memory. The backend asks it at most once per window every 15 seconds, and reads policies and pods at most every 30 seconds, however many users and applications are looking.
 
+### Cilium
+
+![A cluster with Cilium](docs/screenshots/cilium.png)
+
+Whether a cluster runs Calico or Cilium is found out by itself: Goldmane's pods are looked for first, then Hubble Relay's.
+
+- **Hubble keeps no history**, only the last few thousand events per node. So the backend follows Hubble Relay all the time and sums up 24 hours in its own memory: from its start for its own cluster, and from the first visit for others. A restart of the backend starts over with what Hubble still has.
+- Evaluated are NetworkPolicy, CiliumNetworkPolicy and CiliumClusterwideNetworkPolicy, with deny rules, `enableDefaultDeny`, entities, CIDR groups, `toFQDNs`, `toServices`, named ports and port ranges. Layer 7 rules, ICMP rules, policies for nodes and ClusterMesh are not.
+- Cilium reports the policy that decided, but not the rule, and no policy at all if no rule matched. Both are worked out from today's policies, also for older traffic.
+- Suggestions are CiliumNetworkPolicies, because a plain NetworkPolicy can't permit the Kubernetes API or a DNS name there.
+- There are no byte counts.
+- At most 20,000 different connections are kept per time slice (1 to 30 minutes). Above that, the page says that traffic is missing.
+
 ## Requirements
 
-- Calico installed by the Tigera operator or its Helm chart, with Goldmane enabled (the default for new installations; after an upgrade from 3.29 or earlier, [enable it](https://docs.tigera.io/calico/latest/observability/enable-whisker)).
-- Tested with Calico v3.33.1 and Argo CD v3.6. Other versions may work but are untested.
+- **With Calico:** installed by the Tigera operator or its Helm chart, with Goldmane enabled (the default for new installations; after an upgrade from 3.29 or earlier, [enable it](https://docs.tigera.io/calico/latest/observability/enable-whisker)).
+- **With Cilium:** Hubble Relay (`hubble.relay.enabled=true` in Cilium's Helm values). Its server must not require TLS (`hubble.relay.tls.server.enabled=false`, the default).
+- Tested with Calico v3.33.1, Cilium v1.20.5 and Argo CD v3.6. Other versions may work but are untested.
 - For applications on other clusters, the same there, and see [Other clusters](#other-clusters).
 
 ## Installation
 
 There is no release yet. Until there is, build both parts with `bash hack/release.sh v0.1.0`, push the image to your registry and host the UI bundle (`ui/dist/extension-calico.tar`).
 
-1. **Backend:** set your image in `deploy/kustomization.yaml`, then `kubectl apply -k deploy`.
+1. **Backend:** set your image in `deploy/kustomization.yaml`, and replace `calico.yaml` by `cilium.yaml` there if Argo CD's own cluster runs Cilium; then `kubectl apply -k deploy`.
 2. **Argo CD:** merge [`deploy/argocd-values.yaml`](deploy/argocd-values.yaml) into your Helm values.
 3. **RBAC:** decide who may see the whole cluster:
 
@@ -97,10 +113,10 @@ kubectl apply -f deploy/remote-clusters.yaml   # may list Secrets in the argocd 
 kubectl -n argocd set env deploy/calico-argocd-backend REMOTE_CLUSTERS=true
 ```
 
-- Nothing is installed on the other cluster, and Goldmane stays internal: the backend reaches it through the cluster's API server, as `kubectl port-forward` does. An application's views show the cluster it is deployed to; the Network page has a selector.
-- If Argo CD's credentials there are not cluster-admin, they must permit what `deploy/backend.yaml` grants the backend at home (except Applications), and in `calico-system`: `list` pods, and `get` and `create` on `pods/portforward`.
+- Nothing is installed on the other cluster, and Goldmane or Hubble Relay stays internal: the backend reaches it through the cluster's API server, as `kubectl port-forward` does. An application's views show the cluster it is deployed to; the Network page has a selector.
+- If Argo CD's credentials there are not cluster-admin, they must permit what `deploy/backend.yaml` grants the backend at home (except Applications), and `get` and `create` on `pods/portforward` in the namespace of Goldmane (`calico-system`) or Hubble Relay (usually `kube-system`).
 - Bearer tokens, basic auth and client certificates work as they are. Credential plugins (EKS, GKE, AKS) must be in the backend's image, which has none, and its service account needs the cloud identity. `ALLOWED_EXEC_COMMANDS` limits which may run. This part is covered by unit tests only.
-- Clusters are shown one at a time. Traffic between two of them appears in each as "Private network" or "Internet", since Calico's flow logs don't know the other side.
+- Clusters are shown one at a time. Traffic between two of them appears in each as "Private network" or "Internet", since neither flow log knows the other side.
 - `calico-cluster` is one permission for all clusters: whoever has it sees every cluster on which they can see an application.
 
 ## Security model
@@ -112,9 +128,10 @@ Argo CD checks `get` on the application, `invoke` on the extension, and that the
   In Access, other namespaces that may connect but never did are counted, not named, and the rules of cluster-wide policies are not shown;
 - trusts the `Argocd-*` headers, so it must only be reachable from argocd-server. The included NetworkPolicy does that;
 - reads one Secret in `calico-system`, `whisker-backend-key-pair`, as its client certificate for Goldmane. Its Role names that Secret only;
-- lists pods, namespaces, Services, service accounts and network policies of the cluster, to compare them with the traffic. No other Secrets, and no ConfigMaps but Goldmane's CA;
+- on Cilium, reads Hubble Relay without credentials, as anything in the cluster can that policies let reach it;
+- lists pods, namespaces, Services, service accounts and network policies of the cluster, to compare them with the traffic. No other Secrets, and no ConfigMaps but Goldmane's CA or `cilium-config`;
 - chooses the cluster by the application's destination, which Argo CD checked against the project, never by anything in the request. Each cluster has its own cache;
-- with other clusters enabled, can read all Secrets in the Argo CD namespace (RBAC can't narrow it down). It asks only for cluster secrets, and uses them only to read and to reach Goldmane;
+- with other clusters enabled, can read all Secrets in the Argo CD namespace (RBAC can't narrow it down). It asks only for cluster secrets, and uses them only to read and to reach Goldmane or Hubble Relay;
 - writes nothing.
 
 ## Local development
@@ -126,17 +143,19 @@ bash hack/up.sh            # minikube profile "calico-ext": Calico, Argo CD, the
 bash hack/check.sh         # end-to-end check through Argo CD, after a minute or two of traffic
 bash hack/port-forward.sh  # http://localhost:8080
 bash hack/edge.sh          # optional: a second cluster, "edge", with traffic of its own (2 GB more)
+bash hack/cilium.sh        # optional: a cluster with Cilium, "cilium", with traffic of its own (2 GB more)
 bash hack/down.sh          # delete the profiles
 ```
 
-The scripts always name the `calico-ext` and `calico-ext-edge` contexts and never change your current one. `hack/check.sh` also sets the password of the demo user `dev`, who sees only two applications.
+The scripts always name the `calico-ext`, `calico-ext-edge` and `calico-ext-cilium` contexts and never change your current one. `hack/check.sh` also sets the password of the demo user `dev`, who sees only two applications.
 
 | Path | What |
 | --- | --- |
 | `backend/internal/flows` | Flow logs to links: both reports combined, policies, staged results |
 | `backend/internal/goldmane` | Goldmane client; `proto/` is Calico v3.33.1's API (Apache 2.0), regenerate with `hack/proto.sh` |
+| `backend/internal/hubble` | Follows Hubble Relay and sums up its events; `proto/` is Cilium v1.20.5's API (Apache 2.0) |
 | `backend/internal/policy` | Evaluates policies, compares them with traffic, writes suggestions |
-| `backend/internal/clusters` | Other clusters, from Argo CD's cluster secrets |
+| `backend/internal/clusters` | Detects Calico or Cilium; other clusters, from Argo CD's cluster secrets |
 | `backend/internal/kube` | Small Kubernetes client, with port-forwarding over WebSocket |
 | `backend/internal/server` | HTTP API and scoping |
 | `backend/cmd/flowdump` | Prints raw flows, for debugging |
@@ -147,8 +166,8 @@ The scripts always name the `calico-ext` and `calico-ext-edge` contexts and neve
 ## Limitations / next steps
 
 - One namespace per application (its destination).
-- Suggestions can't name addresses outside the cluster, because Calico's flow logs don't. They permit the whole internet on the ports used, and leave out private addresses with a warning.
-- Windows longer than Goldmane's 24 hours would need storing flows elsewhere.
+- On Calico, suggestions can't name addresses outside the cluster, because its flow logs don't. They permit the whole internet on the ports used, and leave out private addresses with a warning.
+- Windows longer than 24 hours would need storing flows elsewhere.
 - Not tested on a large cluster. The map's behavior with 40 namespaces was checked with generated data only.
 
 ## License

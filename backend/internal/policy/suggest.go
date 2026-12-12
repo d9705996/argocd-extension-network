@@ -16,7 +16,8 @@ type Suggestion struct {
 	Workload  string `json:"workload"`
 	Direction string `json:"direction"`
 	Name      string `json:"name"`
-	// The same policy twice: to try out, and to enforce.
+	// The same policy twice: to try out, and to enforce. Cilium has no staged
+	// policies, so Staged is empty there.
 	Staged   string `json:"staged"`
 	Enforced string `json:"enforced"`
 	// What to check before enforcing it.
@@ -39,9 +40,13 @@ func (s *Snapshot) Suggest(ns, name, window string, links []flows.Link) []Sugges
 	if w == nil {
 		return []Suggestion{}
 	}
+	write := s.suggest
+	if s.cilium {
+		write = s.suggestCilium
+	}
 	out := []Suggestion{}
 	for _, dir := range []string{ingress, egress} {
-		out = append(out, s.suggest(w, dir, window, links))
+		out = append(out, write(w, dir, window, links))
 	}
 	return out
 }
@@ -152,7 +157,7 @@ func (s *Snapshot) suggest(w *Workload, dir, window string, links []flows.Link) 
 func (g *Suggestion) warn(s string) { g.Warnings = appendNew(g.Warnings, s) }
 
 // noReply: allowed, but nothing came back.
-func noReply(l flows.Link) bool { return l.Proto == "TCP" && l.BytesRecv == 0 }
+func noReply(l flows.Link) bool { return l.NoReply }
 
 func render(g Suggestion, selector, window string, rules map[string]*suggestRule, staged bool) string {
 	var b strings.Builder

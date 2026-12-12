@@ -1,0 +1,23 @@
+# An application that Argo CD deploys to the Cilium cluster (hack/cilium.sh).
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: catalog
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://stefanprodan.github.io/podinfo
+    chart: podinfo
+    targetRevision: 6.7.1
+    helm:
+      releaseName: catalog
+      valuesObject:
+        fullnameOverride: catalog
+        resources: {requests: {cpu: 5m, memory: 16Mi}}
+  destination:
+    name: cilium
+    namespace: catalog
+  syncPolicy:
+    automated: {prune: true, selfHeal: true}
+    syncOptions: [CreateNamespace=true]

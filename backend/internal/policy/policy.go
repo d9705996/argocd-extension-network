@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/kazmkorkmaz/argocd-extension-network/backend/internal/flows"
 )
 
 const (
@@ -17,7 +19,7 @@ const (
 	ingress = "ingress"
 )
 
-// Policy is a Kubernetes or Calico network policy in Calico's terms.
+// Policy is a Kubernetes, Calico or Cilium network policy in Calico's terms.
 type Policy struct {
 	Kind, Namespace, Name, Tier string
 	Staged                      bool
@@ -32,6 +34,8 @@ type Policy struct {
 	nsSel  Selector // on its namespace; nil: any
 	saSel  Selector // on its service account; nil: any
 	notPod bool     // applies to hosts only
+	// Directions in which it adds rules, but denies nothing else (Cilium).
+	noDefaultDeny map[string]bool
 }
 
 // Rule is one rule as Calico numbers them in flow logs.
@@ -68,6 +72,11 @@ type entity struct {
 	saSel         Selector
 	nets, notNets []netip.Prefix
 	service       string
+
+	// Cilium: only addresses outside the cluster, never pods.
+	outside bool
+	names   []string // patterns of DNS names
+	special string   // neither pod nor address: host, kube-apiserver, ...
 }
 
 func orderOr(o *float64) float64 {
@@ -100,7 +109,7 @@ type k8sRule struct {
 	Ports []k8sPort `json:"ports"`
 }
 
-func parseKubernetes(o object, kind string) (*Policy, error) {
+func parseKubernetes(o object, kind string) ([]*Policy, error) {
 	var spec struct {
 		StagedAction string        `json:"stagedAction"`
 		PodSelector  LabelSelector `json:"podSelector"`
@@ -142,7 +151,7 @@ func parseKubernetes(o object, kind string) (*Policy, error) {
 			}
 		}
 	}
-	return p, nil
+	return []*Policy{p}, nil
 }
 
 // splitKubernetesRule numbers rules as Calico's k8sRuleToCalico does: for each
@@ -253,7 +262,7 @@ type calicoRule struct {
 	Destination calicoEntity    `json:"destination"`
 }
 
-func parseCalico(o object, kind string) (*Policy, error) {
+func parseCalico(o object, kind string) ([]*Policy, error) {
 	var spec struct {
 		StagedAction           string       `json:"stagedAction"`
 		Tier                   string       `json:"tier"`
@@ -319,7 +328,7 @@ func parseCalico(o object, kind string) (*Policy, error) {
 			p.Rules = append(p.Rules, rule)
 		}
 	}
-	return p, nil
+	return []*Policy{p}, nil
 }
 
 func calicoToRule(ns, dir string, r calicoRule) (*Rule, error) {
@@ -449,18 +458,12 @@ func publicNet(s string) bool {
 
 // isPublic: the range is not entirely private.
 func isPublic(p netip.Prefix) bool {
-	for _, private := range privateNets {
+	for _, private := range flows.PrivateNets {
 		if private.Bits() <= p.Bits() && private.Contains(p.Addr()) {
 			return false
 		}
 	}
 	return true
-}
-
-var privateNets = []netip.Prefix{
-	netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("172.16.0.0/12"), netip.MustParsePrefix("192.168.0.0/16"),
-	netip.MustParsePrefix("100.64.0.0/10"), netip.MustParsePrefix("169.254.0.0/16"), netip.MustParsePrefix("127.0.0.0/8"),
-	netip.MustParsePrefix("fc00::/7"), netip.MustParsePrefix("fe80::/10"),
 }
 
 func protocol(raw json.RawMessage) string {
@@ -591,6 +594,9 @@ type stage struct {
 
 // stages returns the enforced policies that apply, in evaluation order.
 func (s *Snapshot) stages(w *Workload, dir string) (out []stage, policies []*Policy) {
+	if s.cilium {
+		return s.ciliumStages(w, dir)
+	}
 	for _, t := range s.tiers {
 		st, found := stage{pass: t.defaultPass}, false
 		for _, p := range s.Policies {
@@ -691,7 +697,7 @@ func (s *Snapshot) matchesPeer(r *Rule, other peer, port Port) bool {
 }
 
 func (s *Snapshot) matchesWorkload(e *entity, w *Workload) bool {
-	return (e.sameNS == "" || e.sameNS == w.Namespace) &&
+	return !e.outside && (e.special == "" || e.special == "cluster") && (e.sameNS == "" || e.sameNS == w.Namespace) &&
 		(e.nsSel == nil || e.nsSel(nsLabels(s.namespaces[w.Namespace]))) &&
 		(e.sel == nil || e.sel(w.Labels)) && (e.notSel == nil || !e.notSel(w.Labels)) &&
 		(len(e.saNames) == 0 || slices.Contains(e.saNames, w.Labels[labelServiceAccount])) &&
@@ -715,7 +721,7 @@ func (e *entity) matchesNets(ip netip.Addr) bool {
 
 // matchesAddr: an address without labels only matches rules without selectors.
 func (e *entity) matchesAddr(ip netip.Addr) bool {
-	return e.sel == nil && e.nsSel == nil && e.sameNS == "" && len(e.saNames) == 0 && e.saSel == nil && e.service == "" && e.matchesNets(ip)
+	return e.special == "" && len(e.names) == 0 && e.sel == nil && e.nsSel == nil && e.sameNS == "" && len(e.saNames) == 0 && e.saSel == nil && e.service == "" && e.matchesNets(ip)
 }
 
 // Two unrelated public addresses: rules that allow both allow "the internet",
@@ -743,6 +749,12 @@ func (s *Snapshot) outside(stages []stage, dst *Workload, port Port) string {
 }
 
 func (s *Snapshot) mayMatchInternet(e *entity) bool {
+	if e.special != "" {
+		return false
+	}
+	if len(e.names) > 0 || e.outside && len(e.nets) == 0 {
+		return true
+	}
 	if len(e.nets) > 0 {
 		return slices.ContainsFunc(e.nets, isPublic)
 	}

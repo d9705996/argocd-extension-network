@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { AccessResponse, Application, Link, MapResponse, Suggestion } from './types';
+import { AccessResponse, Application, CNI, Link, MapResponse, Suggestion } from './types';
 
 // Two proxy extensions: one application's namespace, and the whole cluster.
 // Argo CD's RBAC decides who may invoke each.
@@ -99,9 +99,11 @@ export const useAppMap = (app: Application, window: string): Loadable<MapRespons
   useLoad(`${app.metadata.namespace}/${app.metadata.name}|${window}`, () => fetchMap(APP_EXTENSION, app, window));
 
 export interface ClusterMap {
+  cni: CNI;
   links: Link[];
   start: string;
   since: string;
+  until?: string;
   truncated: boolean;
   // false: the user may not see the whole cluster, only the traffic of the
   // namespaces of their applications.
@@ -164,7 +166,7 @@ async function fetchClusterMap(apps: Application[], window: string): Promise<Clu
   try {
     const via = targets[0];
     const map = await fetchMap(CLUSTER_EXTENSION, via, window);
-    return { links: map.links, start: map.start, since: map.since, truncated: map.truncated, complete: true, apps, via, notes: [] };
+    return { cni: map.cni, links: map.links, start: map.start, since: map.since, until: map.until, truncated: map.truncated, complete: true, apps, via, notes: [] };
   } catch (e: any) {
     if (!denied(e.status)) throw e; // else: no rights on the cluster map
   }
@@ -172,8 +174,10 @@ async function fetchClusterMap(apps: Application[], window: string): Promise<Clu
   const links = new Map<string, Link>();
   const errors = new Map<string, number>();
   let truncated = false;
+  let cni: CNI = 'calico';
   let start = '';
   let since = '';
+  let until: string | undefined;
   let loaded = 0;
   let next = 0;
   const worker = async () => {
@@ -183,8 +187,10 @@ async function fetchClusterMap(apps: Application[], window: string): Promise<Clu
         const map = await fetchMap(APP_EXTENSION, app, window);
         loaded++;
         truncated = truncated || map.truncated;
+        cni = map.cni;
         start = map.start;
         since = map.since;
+        until = map.until;
         // A link between two of the user's namespaces is in both answers.
         map.links.forEach((l) => links.set(linkKey(l), l));
       } catch (e: any) {
@@ -195,7 +201,7 @@ async function fetchClusterMap(apps: Application[], window: string): Promise<Clu
   await Promise.all(Array.from({ length: Math.min(CONCURRENCY, targets.length) }, worker));
   const notes = [...errors].map(([msg, n]) => `${n} application${n === 1 ? '' : 's'} left out: ${msg}`);
   if (loaded === 0) throw new Error(notes.join(' · '));
-  return { links: [...links.values()], start, since, truncated, complete: false, apps, notes };
+  return { cni, links: [...links.values()], start, since, until, truncated, complete: false, apps, notes };
 }
 
 const destination = (a: Application) => {
@@ -250,6 +256,7 @@ export function clusterAccess(map: ClusterMap, cluster: string): AccessSource {
       if (answers.length === 0) throw error || new Error('No applications to show.');
       const all = <T>(pick: (a: AccessResponse) => T[] | undefined) => answers.flatMap((a) => pick(a) || []);
       return {
+        cni: answers[0].cni,
         start: answers[0].start,
         since: answers[0].since,
         truncated: answers.some((a) => a.truncated),

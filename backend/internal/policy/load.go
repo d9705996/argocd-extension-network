@@ -1,5 +1,5 @@
 // Package policy compares what the cluster's network policies permit with the
-// traffic Calico saw: access nobody uses, rules nothing matches, staged
+// traffic Calico or Cilium saw: access nobody uses, rules nothing matches, staged
 // policies that are ready, and policies that would fit the traffic.
 package policy
 
@@ -57,6 +57,7 @@ type Snapshot struct {
 	Policies   []*Policy
 	sets       []networkSet
 	apiServer  []netip.AddrPort
+	cilium     bool     // evaluate policies as Cilium does
 	Notes      []string // what the analysis can't take into account
 }
 
@@ -154,11 +155,13 @@ func list[T any](ctx context.Context, g kube.Getter, path string) ([]T, error) {
 type object struct {
 	Metadata meta            `json:"metadata"`
 	Spec     json.RawMessage `json:"spec"`
+	Specs    json.RawMessage `json:"specs"` // of Cilium's policies
 }
 
-// Load reads the cluster's workloads and policies.
-func Load(ctx context.Context, g kube.Getter) (*Snapshot, error) {
-	s := &Snapshot{At: time.Now(), byName: map[string]*Workload{}, namespaces: map[string]map[string]string{}}
+// Load reads the cluster's workloads and the policies its network plugin
+// enforces: flows.Calico or flows.Cilium.
+func Load(ctx context.Context, g kube.Getter, cni string) (*Snapshot, error) {
+	s := &Snapshot{cilium: cni == flows.Cilium, At: time.Now(), byName: map[string]*Workload{}, namespaces: map[string]map[string]string{}}
 
 	nss, err := list[object](ctx, g, "/api/v1/namespaces")
 	if err != nil {
@@ -193,7 +196,11 @@ func Load(ctx context.Context, g kube.Getter) (*Snapshot, error) {
 	}
 	s.addServices(svcs)
 
-	if err := s.loadPolicies(ctx, g); err != nil {
+	load := s.loadPolicies
+	if s.cilium {
+		load = s.loadCilium
+	}
+	if err := load(ctx, g); err != nil {
 		return nil, err
 	}
 	s.loadAPIServer(ctx, g)
@@ -372,17 +379,27 @@ func (s *Snapshot) loadPolicies(ctx context.Context, g kube.Getter) error {
 	}
 
 	// Kinds are named as in flow logs.
-	for _, c := range []struct {
-		path, kind string
-		parse      func(object, string) (*Policy, error)
-	}{
+	err = s.parsePolicies(ctx, g, []collection{
 		{"/apis/networking.k8s.io/v1/networkpolicies", "NetworkPolicy", parseKubernetes},
 		{calicoAPI + "networkpolicies", "CalicoNetworkPolicy", parseCalico},
 		{calicoAPI + "globalnetworkpolicies", "GlobalNetworkPolicy", parseCalico},
 		{calicoAPI + "stagednetworkpolicies", "StagedNetworkPolicy", parseCalico},
 		{calicoAPI + "stagedglobalnetworkpolicies", "StagedGlobalNetworkPolicy", parseCalico},
 		{calicoAPI + "stagedkubernetesnetworkpolicies", "StagedKubernetesNetworkPolicy", parseKubernetes},
-	} {
+	})
+	if err != nil {
+		return err
+	}
+	return s.noteClusterPolicies(ctx, g)
+}
+
+type collection struct {
+	path, kind string
+	parse      func(object, string) ([]*Policy, error)
+}
+
+func (s *Snapshot) parsePolicies(ctx context.Context, g kube.Getter, from []collection) error {
+	for _, c := range from {
 		items, err := list[object](ctx, g, c.path)
 		if err != nil {
 			return err
@@ -394,7 +411,7 @@ func (s *Snapshot) loadPolicies(ctx context.Context, g kube.Getter) error {
 				s.Notes = append(s.Notes, fmt.Sprintf("%s %s could not be analysed: %v", c.kind, join(o.Metadata.Namespace, o.Metadata.Name), err))
 				continue
 			}
-			s.Policies = append(s.Policies, p)
+			s.Policies = append(s.Policies, p...)
 		}
 	}
 	sort.SliceStable(s.Policies, func(i, j int) bool {
@@ -413,6 +430,10 @@ func (s *Snapshot) loadPolicies(ctx context.Context, g kube.Getter) error {
 		}
 	}
 
+	return nil
+}
+
+func (s *Snapshot) noteClusterPolicies(ctx context.Context, g kube.Getter) error {
 	cnp, err := list[object](ctx, g, "/apis/policy.networking.k8s.io/v1alpha2/clusternetworkpolicies")
 	if err != nil && !errors.Is(err, kube.ErrNotFound) {
 		return err

@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { useAppMap } from './api';
 import { StateMark } from './map';
-import { workloadOfPod } from './model';
+import { CNI_NAME, workloadOfPod } from './model';
 import { Styles } from './styles';
 import { Application, LiveResource } from './types';
 import { AppPage, ClusterPage, LinkTable } from './views';
@@ -21,7 +21,7 @@ const ResourceTab = ({ application, resource }: { application: Application; reso
       <Styles />
       {state.error && <div className='cal-error'>{state.error.message}</div>}
       <p className='cal-muted'>
-        Traffic of {resource.kind === 'Pod' ? `the pods of ${name}` : name} in the last hour, as seen by Calico.
+        Traffic of {resource.kind === 'Pod' ? `the pods of ${name}` : name} in the last hour.
       </p>
       {links.length > 0 ? (
         <div className='cal-card cal-scroll'>
@@ -73,7 +73,7 @@ const StatusPanel = ({ application, openFlyout }: { application: Application; op
         )}
       </div>
       <div className='application-status-panel__item-name' style={{ color: '#8FA4B1', fontSize: 12 }}>
-        Calico · last hour
+        {data ? `${CNI_NAME[data.cni]} · ` : ''}last hour
       </div>
     </div>
   );
