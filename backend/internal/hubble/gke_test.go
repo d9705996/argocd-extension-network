@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -44,7 +45,7 @@ func (relayServer) GetFlows(req *pb.GetFlowsRequest, stream grpc.ServerStreaming
 		<-stream.Context().Done()
 		return stream.Context().Err()
 	}
-	f := flow(web, queue, 6379, trace(arrive, fresh))
+	f := flow(web, reserved("kube-apiserver"), 443, trace(leave, fresh), ip("192.0.2.10"))
 	f.Time = timestamppb.New(time.Now().Add(-time.Minute))
 	return stream.Send(&pb.GetFlowsResponse{ResponseTypes: &pb.GetFlowsResponse_Flow{Flow: f}})
 }
@@ -67,10 +68,7 @@ func TestGKERelayMutualTLS(t *testing.T) {
 			t.Cleanup(srv.Stop)
 			go func() { _ = srv.Serve(listener) }()
 			t.Cleanup(func() { _ = listener.Close() })
-			dial := func(ctx context.Context) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "tcp", listener.Addr().String())
-			}
-			c, err := CollectGKE(relaySecret{"ca.crt": certPEM, "tls.crt": certPEM, "tls.key": keyPEM}, dial, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			c, err := CollectGKE(relaySecret{"ca.crt": certPEM, "tls.crt": certPEM, "tls.key": keyPEM}, listener.Addr().String(), nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,6 +83,8 @@ func TestGKERelayMutualTLS(t *testing.T) {
 				}
 			} else if err != nil || got.CNI != flows.GKE || len(got.Links) != 1 {
 				t.Fatalf("expected GKE flow stream, got %+v, %v", got, err)
+			} else if l := got.Links[0]; l.To.Type != flows.KubeAPI || len(l.Addrs) != 1 || l.Addrs[0] != netip.MustParseAddr("192.0.2.10") {
+				t.Fatalf("expected the classified API flow to retain its endpoint address, got %+v", l)
 			}
 		})
 	}

@@ -90,6 +90,8 @@ Whether a cluster runs Calico or Cilium is found out by itself: Goldmane's pods 
 
 Enable [GKE flow observability](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/observe-your-traffic). The backend recognizes the managed Hubble Relay in `gke-managed-dpv2-observability` and connects over mutual TLS on service port 443 (pod port 4245 when forwarding through a remote API server). It verifies the relay's DNS name and uses only the CA and client key pair from `hubble-relay-client-certs`, reread on reconnect.
 
+`HUBBLE_ADDR` overrides the local relay address, for example when using a port-forward. The verified relay DNS name does not change.
+
 Use [`deploy/gke-dataplane-v2.yaml`](deploy/gke-dataplane-v2.yaml) in place of `calico.yaml` in the base deployment. It grants `get` on that one Secret, not `list` or `get` on the relay's server keys. For a remote cluster, grant that named permission to the extension's remote identity in the relay namespace as well as the usual read and port-forward permissions. This does not require exposing the relay through a public endpoint.
 
 GKE shows Hubble traffic and evaluates Kubernetes NetworkPolicies only. Policy suggestions and analysis of GKE-specific policy types are not supported. The same in-memory history limits as Cilium apply.

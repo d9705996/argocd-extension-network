@@ -57,7 +57,8 @@ type Snapshot struct {
 	Policies   []*Policy
 	sets       []networkSet
 	apiServer  []netip.AddrPort
-	cilium     bool     // evaluate policies as Cilium does
+	cilium     bool // evaluate policies as Cilium does
+	gke        bool
 	Notes      []string // what the analysis can't take into account
 }
 
@@ -201,6 +202,7 @@ func Load(ctx context.Context, g kube.Getter, cni string) (*Snapshot, error) {
 	case flows.Cilium:
 		load = s.loadCilium
 	case flows.GKE:
+		s.gke = true
 		load = s.loadGKE
 	}
 	if err := load(ctx, g); err != nil {

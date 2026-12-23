@@ -55,7 +55,6 @@ func ForwardTo(k kube.Forwarder, namespace string) func(context.Context) (net.Co
 // Collector follows one cluster's flows until it is closed.
 type Collector struct {
 	store  store
-	cni    string
 	conn   *grpc.ClientConn
 	log    *slog.Logger
 	cancel context.CancelFunc
@@ -71,7 +70,7 @@ func Collect(addr string, dial func(context.Context) (net.Conn, error), log *slo
 }
 
 func startCollector(addr string, dial func(context.Context) (net.Conn, error), creds credentials.TransportCredentials, cni string, log *slog.Logger) (*Collector, error) {
-	c := &Collector{log: log, cni: cni, seeded: make(chan struct{})}
+	c := &Collector{log: log, store: store{cni: cni}, seeded: make(chan struct{})}
 	opts := []grpc.DialOption{
 		grpc.WithTransportCredentials(creds),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 5 * time.Minute, Timeout: 20 * time.Second}),
@@ -126,7 +125,6 @@ func (c *Collector) Traffic(ctx context.Context, start, end time.Time) (*flows.T
 		select {
 		case <-c.seeded:
 			t := c.store.read(start, end)
-			t.CNI = c.cni
 			if c.failure() != nil {
 				c.store.mu.Lock()
 				t.Until = c.store.last

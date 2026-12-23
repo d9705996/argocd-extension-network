@@ -73,6 +73,24 @@ func TestGKEPolicyExcludesPodIPsFromIPBlock(t *testing.T) {
 	}
 }
 
+func TestGKEAPIHitsMatchIPBlock(t *testing.T) {
+	s := loadCNI(t, cluster{
+		knpPath: {knp("web", "control-plane", `{"podSelector":{},"policyTypes":["Egress"],"egress":[{"to":[{"ipBlock":{"cidr":"192.0.2.0/24","except":["192.0.2.11/32"]}}],"ports":[{"port":443}]}]}`)},
+	}, flows.GKE)
+	link := func(ip string, count int64) flows.Link {
+		l := flows.Link{From: ep("web", "web"), To: flows.Endpoint{Type: flows.KubeAPI}, Port: 443, Proto: "TCP", Allowed: count}
+		if ip != "" {
+			l.Addrs = []netip.Addr{netip.MustParseAddr(ip)}
+		}
+		return l
+	}
+	hits := s.ciliumHits([]flows.Link{link("192.0.2.10", 2), link("192.0.2.11", 3), link("192.0.3.10", 5), link("", 7)})
+	key := flows.Hit{Kind: "NetworkPolicy", Namespace: "web", Name: "control-plane", Direction: egress, Rule: 0, Endpoint: "web"}
+	if got := hits[key]; got != 2 {
+		t.Fatalf("got %d rule hits, want only the two matching API connections", got)
+	}
+}
+
 func TestCiliumInternet(t *testing.T) {
 	for rule, want := range map[string]string{
 		`{"toEntities":["world"]}`: "all", `{"toEntities":["all"]}`: "all", `{"toCIDR":["0.0.0.0/0"]}`: "all", `{"toFQDNs":[{"matchName":"example.com"}]}`: "some",

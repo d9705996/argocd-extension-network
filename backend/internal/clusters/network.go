@@ -189,7 +189,7 @@ func Connect(cfg goldmane.Config, log *slog.Logger) func(string, kube.RemoteConf
 			},
 			Hubble: func(namespace string) (Source, error) {
 				if namespace == hubble.GKENamespace {
-					return newGKEHubble(k, hubble.ForwardTo(k, namespace), log.With("server", server))
+					return newGKEHubble(k, "", hubble.ForwardTo(k, namespace), log.With("server", server))
 				}
 				return newHubble("", hubble.ForwardTo(k, namespace), log.With("server", server))
 			},
@@ -205,7 +205,7 @@ func Local(k kube.Getter, cfg goldmane.Config, hubbleAddr string, log *slog.Logg
 		Goldmane: func() (Source, error) { return newGoldmane(cfg, k) },
 		Hubble: func(namespace string) (Source, error) {
 			if namespace == hubble.GKENamespace {
-				return newGKEHubble(k, nil, log)
+				return newGKEHubble(k, hubbleAddr, nil, log)
 			}
 			addr := hubbleAddr
 			if addr == "" {
@@ -216,8 +216,8 @@ func Local(k kube.Getter, cfg goldmane.Config, hubbleAddr string, log *slog.Logg
 	}
 }
 
-func newGKEHubble(k kube.Getter, dial func(context.Context) (net.Conn, error), log *slog.Logger) (Source, error) {
-	c, err := hubble.CollectGKE(k, dial, log)
+func newGKEHubble(k kube.Getter, addr string, dial func(context.Context) (net.Conn, error), log *slog.Logger) (Source, error) {
+	c, err := hubble.CollectGKE(k, addr, dial, log)
 	if err != nil {
 		return nil, err
 	}

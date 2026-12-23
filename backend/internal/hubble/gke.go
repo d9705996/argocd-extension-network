@@ -23,10 +23,13 @@ const (
 )
 
 // CollectGKE uses the same client identity as GKE's managed Hubble CLI.
-func CollectGKE(k kube.Getter, dial func(context.Context) (net.Conn, error), log *slog.Logger) (*Collector, error) {
+func CollectGKE(k kube.Getter, addr string, dial func(context.Context) (net.Conn, error), log *slog.Logger) (*Collector, error) {
+	if addr == "" {
+		addr = gkeAddr
+	}
 	base := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: gkeServerName}
 	creds := gkeCredentials{TransportCredentials: credentials.NewTLS(base), kube: k}
-	return startCollector(gkeAddr, dial, creds, flows.GKE, log)
+	return startCollector(addr, dial, creds, flows.GKE, log)
 }
 
 type gkeCredentials struct {

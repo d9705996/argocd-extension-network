@@ -578,6 +578,9 @@ func (s *Snapshot) matchesLink(r *Rule, l *flows.Link) bool {
 	case flows.Host:
 		return slices.Contains([]string{"host", "remote-node", "cluster"}, e.special)
 	case flows.KubeAPI:
+		if s.gke {
+			return e.outside && slices.ContainsFunc(l.Addrs, e.matchesNets)
+		}
 		// Also a node, on clusters that run their own control plane.
 		return slices.Contains([]string{"kube-apiserver", "host", "remote-node", "cluster"}, e.special)
 	}
