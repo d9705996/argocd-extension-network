@@ -104,8 +104,8 @@ Without `calico-cluster`, the Network page combines the maps of the user's own a
 
 ### Publishing a release
 
-1. Run **Prepare release** from the default branch with a tag such as `v1.2.3` or `v1.2.3-rc.1`. Review and merge the version bump PR. GitHub Actions must be allowed to create pull requests in the repository settings. If the references already match the tag, there is no version bump PR to merge.
-2. Push that tag on the merged commit. **Release** runs CI and verifies the tag matches the deployment and UI versions before publishing.
+1. Run **Prepare release** from the default branch with a tag such as `v1.2.3` or `v1.2.3-rc.1`. It opens the version bump PR and dispatches CI for that branch. GitHub Actions must be allowed to create pull requests in the repository settings. If the references already match the tag, there is no version bump PR to merge.
+2. Push that tag on the merged commit. **CI** runs verification before publishing, and refuses to publish if the tag does not match the deployment and UI versions. If publication fails after a draft was created, rerun the failed job to refresh the draft's assets and retry. Published releases are not overwritten.
 3. Check that the release contains `extension-calico.tar` and `checksums.txt`, and that `ghcr.io/d9705996/argocd-extension-network/backend` has the matching tag for `linux/amd64` and `linux/arm64`. Prereleases do not change `latest`.
 
 ## Other clusters

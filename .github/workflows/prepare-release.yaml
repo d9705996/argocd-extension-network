@@ -22,6 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      actions: write # Dispatch CI for the new version branch.
       contents: write # Push the version-only branch.
       pull-requests: write # Open the version bump for review.
     steps:
@@ -60,3 +61,4 @@ jobs:
           gh pr create --head "$branch" --base "$DEFAULT_BRANCH" \
             --title "Prepare release $VERSION" \
             --body 'Merge these version references before tagging the merged commit.'
+          gh workflow run ci.yaml --ref "$branch"
