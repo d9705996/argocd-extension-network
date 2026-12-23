@@ -40,6 +40,10 @@ jobs:
         run: |
           go vet ./...
           go test -race ./...
+      - name: Verify the GKE credential helper
+        run: |
+          docker build -t argocd-network-backend:ci ./backend
+          docker run --rm --entrypoint /usr/local/bin/argocd-k8s-auth argocd-network-backend:ci gcp --help
       - name: Build and verify the UI archive
         run: |
           npm ci --no-fund --no-audit --prefix ui
