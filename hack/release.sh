@@ -5,19 +5,21 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${1:?usage: release.sh <version> [--push]}"
 PUSH="${2:-}"
-IMAGE="ghcr.io/kazmkorkmaz/argocd-extension-network/backend"
+IMAGE="ghcr.io/d9705996/argocd-extension-network/backend"
+node "$ROOT/hack/release-version.js" check "$VERSION"
 
 echo "==> UI bundle"
-(cd "$ROOT/ui" && npm ci --no-fund --no-audit && npm run typecheck && npm run package)
-# "<sha256>  <file>": argocd-extension-installer matches the name exactly
-# (no "*" binary marker, which sha256sum adds on Windows).
-(cd "$ROOT/ui/dist" && printf '%s  %s
-' "$(sha256sum < extension-calico.tar | cut -d' ' -f1)" extension-calico.tar > checksums.txt && cat checksums.txt)
+npm ci --no-fund --no-audit --prefix "$ROOT/ui"
+bash "$ROOT/hack/package-ui.sh"
 
 echo "==> Backend image $IMAGE:$VERSION (runs the tests)"
 if [ "$PUSH" = "--push" ]; then
+  tags=(-t "$IMAGE:$VERSION")
+  if [[ "$VERSION" != *-* ]]; then
+    tags+=(-t "$IMAGE:latest")
+  fi
   docker buildx build --platform linux/amd64,linux/arm64 \
-    -t "$IMAGE:$VERSION" -t "$IMAGE:latest" --push "$ROOT/backend"
+    "${tags[@]}" --push "$ROOT/backend"
 else
   docker build -t "$IMAGE:$VERSION" "$ROOT/backend"
 fi

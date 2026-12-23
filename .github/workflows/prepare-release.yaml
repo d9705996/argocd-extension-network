@@ -1,0 +1,64 @@
+name: Prepare release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release tag, e.g. v1.2.3 or v1.2.3-rc.1'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prepare-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare version bump
+    if: github.repository == 'd9705996/argocd-extension-network' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # Dispatch CI for the new version branch.
+      contents: write # Push the version-only branch.
+      pull-requests: write # Open the version bump for review.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Prepare synchronized version references
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          node hack/release-version.js update "$VERSION"
+          node hack/release-version.js check "$VERSION"
+      - name: Open release preparation PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          VERSION: ${{ inputs.version }}
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          if git diff --quiet; then
+            echo "References already match $VERSION; no preparation PR is needed."
+            exit 0
+          fi
+          branch="release/prepare-$VERSION"
+          git commit -am "Prepare release $VERSION"
+          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push origin "HEAD:refs/heads/$branch"
+          gh pr create --head "$branch" --base "$DEFAULT_BRANCH" \
+            --title "Prepare release $VERSION" \
+            --body 'Merge these version references before tagging the merged commit.'
+          gh workflow run ci.yaml --ref "$branch"
