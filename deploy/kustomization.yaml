@@ -6,5 +6,5 @@ resources:
   - backend.yaml
   - calico.yaml # with Cilium: cilium.yaml
 images:
-  - name: ghcr.io/kazmkorkmaz/argocd-extension-network/backend
+  - name: ghcr.io/d9705996/argocd-extension-network/backend
     newTag: v0.1.0

@@ -2,7 +2,7 @@
 
 Which namespaces talk to each other, what leaves the cluster, what gets denied, and **what is permitted but never used**: the traffic that Calico or Cilium saw, compared with your network policies, inside the Argo CD UI.
 
-> Works with [Calico](#requirements) and [Cilium](#cilium). Community project, not affiliated with the Argo, Calico or Cilium projects. Not released yet: see [Installation](#installation).
+> Works with [Calico](#requirements) and [Cilium](#cilium). Community project, not affiliated with the Argo, Calico or Cilium projects.
 
 ![Network map](docs/screenshots/map.png)
 
@@ -88,7 +88,7 @@ Whether a cluster runs Calico or Cilium is found out by itself: Goldmane's pods 
 
 ## Installation
 
-There is no release yet. Until there is, build both parts with `bash hack/release.sh v0.1.0`, push the image to your registry and host the UI bundle (`ui/dist/extension-calico.tar`).
+The deployment examples target release `v0.1.0`. After publishing that release, its backend image is available from GHCR and its UI archive and checksum from [GitHub Releases](https://github.com/d9705996/argocd-extension-network/releases).
 
 1. **Backend:** set your image in `deploy/kustomization.yaml`, and replace `calico.yaml` by `cilium.yaml` there if Argo CD's own cluster runs Cilium; then `kubectl apply -k deploy`.
 2. **Argo CD:** merge [`deploy/argocd-values.yaml`](deploy/argocd-values.yaml) into your Helm values.
@@ -101,6 +101,12 @@ p, role:developer, extensions, invoke, calico, allow
 ```
 
 Without `calico-cluster`, the Network page combines the maps of the user's own applications. Don't grant `extensions, invoke, *` to everyone: it includes the cluster map.
+
+### Publishing a release
+
+1. Run **Prepare release** from the default branch with a tag such as `v1.2.3` or `v1.2.3-rc.1`. Review and merge the version bump PR. GitHub Actions must be allowed to create pull requests in the repository settings. If the references already match the tag, there is no version bump PR to merge.
+2. Push that tag on the merged commit. **Release** runs CI and verifies the tag matches the deployment and UI versions before publishing.
+3. Check that the release contains `extension-calico.tar` and `checksums.txt`, and that `ghcr.io/d9705996/argocd-extension-network/backend` has the matching tag for `linux/amd64` and `linux/arm64`. Prereleases do not change `latest`.
 
 ## Other clusters
 
