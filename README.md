@@ -2,7 +2,7 @@
 
 Which namespaces talk to each other, what leaves the cluster, what gets denied, and **what is permitted but never used**: the traffic that Calico or Cilium saw, compared with your network policies, inside the Argo CD UI.
 
-> Works with [Calico](#requirements) and [Cilium](#cilium). Community project, not affiliated with the Argo, Calico or Cilium projects. Not released yet: see [Installation](#installation).
+> Supports [Calico](#requirements), [Cilium](#cilium) and [GKE Dataplane V2](#gke-dataplane-v2). Community project, not affiliated with the Argo, Calico or Cilium projects. Not released yet: see [Installation](#installation).
 
 ![Network map](docs/screenshots/map.png)
 
@@ -86,11 +86,21 @@ Whether a cluster runs Calico or Cilium is found out by itself: Goldmane's pods 
 - Tested with Calico v3.33.1, Cilium v1.20.5 and Argo CD v3.6. Other versions may work but are untested.
 - For applications on other clusters, the same there, and see [Other clusters](#other-clusters).
 
+### GKE Dataplane V2
+
+Enable [GKE flow observability](https://docs.cloud.google.com/kubernetes-engine/docs/how-to/observe-your-traffic). The backend recognizes the managed Hubble Relay in `gke-managed-dpv2-observability` and connects over mutual TLS on service port 443 (pod port 4245 when forwarding through a remote API server). It verifies the relay's DNS name and uses only the CA and client key pair from `hubble-relay-client-certs`, reread on reconnect.
+
+`HUBBLE_ADDR` overrides the local relay address, for example when using a port-forward. The verified relay DNS name does not change.
+
+Use [`deploy/gke-dataplane-v2.yaml`](deploy/gke-dataplane-v2.yaml) in place of `calico.yaml` in the base deployment. It grants `get` on that one Secret, not `list` or `get` on the relay's server keys. For a remote cluster, grant that named permission to the extension's remote identity in the relay namespace as well as the usual read and port-forward permissions. This does not require exposing the relay through a public endpoint.
+
+GKE shows Hubble traffic and evaluates Kubernetes NetworkPolicies only. Policy suggestions and analysis of GKE-specific policy types are not supported. The same in-memory history limits as Cilium apply.
+
 ## Installation
 
 There is no release yet. Until there is, build both parts with `bash hack/release.sh v0.1.0`, push the image to your registry and host the UI bundle (`ui/dist/extension-calico.tar`).
 
-1. **Backend:** set your image in `deploy/kustomization.yaml`, and replace `calico.yaml` by `cilium.yaml` there if Argo CD's own cluster runs Cilium; then `kubectl apply -k deploy`.
+1. **Backend:** set your image in `deploy/kustomization.yaml` and select the plugin-specific manifest for Argo CD's own cluster; then `kubectl apply -k deploy`.
 2. **Argo CD:** merge [`deploy/argocd-values.yaml`](deploy/argocd-values.yaml) into your Helm values.
 3. **RBAC:** decide who may see the whole cluster:
 
@@ -129,6 +139,7 @@ Argo CD checks `get` on the application, `invoke` on the extension, and that the
 - trusts the `Argocd-*` headers, so it must only be reachable from argocd-server. The included NetworkPolicy does that;
 - reads one Secret in `calico-system`, `whisker-backend-key-pair`, as its client certificate for Goldmane. Its Role names that Secret only;
 - on Cilium, reads Hubble Relay without credentials, as anything in the cluster can that policies let reach it;
+- on GKE Dataplane V2, reads only the named managed Hubble client Secret to authenticate to Hubble Relay;
 - lists pods, namespaces, Services, service accounts and network policies of the cluster, to compare them with the traffic. No other Secrets, and no ConfigMaps but Goldmane's CA or `cilium-config`;
 - chooses the cluster by the application's destination, which Argo CD checked against the project, never by anything in the request. Each cluster has its own cache;
 - with other clusters enabled, can read all Secrets in the Argo CD namespace (RBAC can't narrow it down). It asks only for cluster secrets, and uses them only to read and to reach Goldmane or Hubble Relay;

@@ -94,6 +94,11 @@ func (s *Snapshot) loadCilium(ctx context.Context, g kube.Getter) error {
 	if err != nil {
 		return err
 	}
+	s.excludePodCIDRs()
+	return s.noteClusterPolicies(ctx, g)
+}
+
+func (s *Snapshot) excludePodCIDRs() {
 	for _, p := range s.Policies {
 		for _, r := range p.Rules {
 			if len(r.peer.nets) > 0 { // a plain policy's ipBlock
@@ -101,7 +106,6 @@ func (s *Snapshot) loadCilium(ctx context.Context, g kube.Getter) error {
 			}
 		}
 	}
-	return s.noteClusterPolicies(ctx, g)
 }
 
 type ciliumCIDR struct {
@@ -574,6 +578,9 @@ func (s *Snapshot) matchesLink(r *Rule, l *flows.Link) bool {
 	case flows.Host:
 		return slices.Contains([]string{"host", "remote-node", "cluster"}, e.special)
 	case flows.KubeAPI:
+		if s.gke {
+			return e.outside && slices.ContainsFunc(l.Addrs, e.matchesNets)
+		}
 		// Also a node, on clusters that run their own control plane.
 		return slices.Contains([]string{"kube-apiserver", "host", "remote-node", "cluster"}, e.special)
 	}

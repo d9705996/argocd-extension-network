@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
@@ -65,9 +66,13 @@ type Collector struct {
 
 // Collect starts to follow Hubble Relay at addr, or through dial.
 func Collect(addr string, dial func(context.Context) (net.Conn, error), log *slog.Logger) (*Collector, error) {
-	c := &Collector{log: log, seeded: make(chan struct{})}
+	return startCollector(addr, dial, insecure.NewCredentials(), flows.Cilium, log)
+}
+
+func startCollector(addr string, dial func(context.Context) (net.Conn, error), creds credentials.TransportCredentials, cni string, log *slog.Logger) (*Collector, error) {
+	c := &Collector{log: log, store: store{cni: cni}, seeded: make(chan struct{})}
 	opts := []grpc.DialOption{
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(creds),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 5 * time.Minute, Timeout: 20 * time.Second}),
 	}
 	if dial != nil {

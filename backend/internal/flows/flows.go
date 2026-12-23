@@ -22,6 +22,7 @@ import (
 const (
 	Calico = "calico"
 	Cilium = "cilium"
+	GKE    = "gke-dataplane-v2"
 )
 
 // Traffic is what a cluster's network plugin saw in a window.
