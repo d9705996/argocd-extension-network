@@ -186,7 +186,7 @@ function Explorer(props: {
             Only {filter.only.replace(/^ns:/, '').replace(/:(from|to)$/, '')} <i className='fa fa-times' />
           </button>
         )}
-        <label className='cal-switch' title='Traffic of kube-*, calico-*, tigera-* and cilium-* namespaces, of the nodes and to the Kubernetes API. Denied traffic is always shown.'>
+        <label className='cal-switch' title='Traffic of kube-*, calico-*, tigera-*, gke-managed-* and cilium-* namespaces, of the nodes and to the Kubernetes API. Denied traffic is always shown.'>
           <input type='checkbox' checked={filter.system} onChange={(e) => setFilter({ ...filter, system: e.target.checked })} /> System traffic
           {!comparing && !filter.system && hidden > 0 ? ` (${hidden} hidden)` : ''}
         </label>
@@ -217,8 +217,8 @@ function Explorer(props: {
       {late && (
         <div className='cal-notice'>
           <i className='fa fa-info-circle' /> There is no traffic from before {late}.{' '}
-          {props.cni === 'cilium'
-            ? 'Cilium keeps no history, so it is collected from when the extension first looked at this cluster'
+          {props.cni === 'cilium' || props.cni === 'gke-dataplane-v2'
+            ? 'Hubble keeps no history, so it is collected from when the extension first looked at this cluster'
             : 'Calico keeps it in memory, so it starts over when Goldmane restarts'}
           {comparing && ': “never used” means since then'}.
         </div>

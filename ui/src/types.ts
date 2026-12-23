@@ -51,7 +51,7 @@ export interface Link {
   open?: Direction[];
 }
 
-export type CNI = 'calico' | 'cilium';
+export type CNI = 'calico' | 'cilium' | 'gke-dataplane-v2';
 
 export interface MapResponse {
   scope: 'cluster' | 'namespace';

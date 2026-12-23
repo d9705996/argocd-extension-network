@@ -79,6 +79,7 @@ var levels = []struct{ width, age time.Duration }{
 
 // store aggregates flows in memory.
 type store struct {
+	cni     string
 	mu      sync.Mutex
 	buckets []*bucket // any order
 	first   time.Time // of the first flow ever seen
@@ -321,7 +322,7 @@ func (s *store) add(f *flowpb.Flow, now time.Time) {
 		e  flows.Endpoint
 		ip string
 	}{{from, srcIP}, {to, dstIP}} {
-		if a, err := netip.ParseAddr(x.ip); err == nil && (x.e.Type == flows.Public || x.e.Type == flows.Private) {
+		if a, err := netip.ParseAddr(x.ip); err == nil && (x.e.Type == flows.Public || x.e.Type == flows.Private || s.cni == flows.GKE && x.e.Type == flows.KubeAPI) {
 			c.addAddr(a)
 		}
 	}
@@ -418,7 +419,7 @@ func (s *store) read(start, end time.Time) *flows.Traffic {
 			sum.merge(b)
 		}
 	}
-	out := &flows.Traffic{CNI: flows.Cilium, Links: make([]flows.Link, 0, len(sum.links)), Truncated: sum.partial, Since: s.first}
+	out := &flows.Traffic{CNI: s.cni, Links: make([]flows.Link, 0, len(sum.links)), Truncated: sum.partial, Since: s.first}
 	if out.Since.Before(start) {
 		out.Since = start
 	}

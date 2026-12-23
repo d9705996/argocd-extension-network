@@ -309,11 +309,12 @@ function OutgoingTable({ rows, ...props }: Props & { rows: Outgoing[] }) {
 
 // --- Suggested policy
 
-function Suggest({ source, window, namespace, workload, direction }: Props & { namespace: string; workload: string; direction: Direction }) {
+function Suggest({ state, source, window, namespace, workload, direction }: Props & { namespace: string; workload: string; direction: Direction }) {
   const [result, setResult] = React.useState<{ s?: Suggestion; error?: string; loading?: boolean }>({});
   const [mode, setMode] = React.useState<'staged' | 'enforced'>('staged');
   const [copied, setCopied] = React.useState(false);
   React.useEffect(() => setResult({}), [window]);
+  if (state.data?.cni === 'gke-dataplane-v2') return null;
   const load = () => {
     setResult({ loading: true });
     source.suggest(window, namespace, workload).then(
@@ -434,7 +435,7 @@ export function PoliciesView({ state, window, search, system }: Props) {
           onChange={setFilter}
           options={[
             ['all', 'All policies', shown.length],
-            ...(data.cni === 'cilium' ? [] : [['staged', 'Staged', shown.filter(kinds.staged).length] as [PolicyFilter, string, number]]),
+            ...(data.cni === 'calico' ? [['staged', 'Staged', shown.filter(kinds.staged).length] as [PolicyFilter, string, number]] : []),
             ['unused', 'With unused rules', shown.filter(kinds.unused).length],
             ['nothing', 'Select no pods', shown.filter(kinds.nothing).length],
           ]}
