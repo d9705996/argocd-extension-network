@@ -16,6 +16,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/status"
@@ -54,6 +55,7 @@ func ForwardTo(k kube.Forwarder, namespace string) func(context.Context) (net.Co
 // Collector follows one cluster's flows until it is closed.
 type Collector struct {
 	store  store
+	cni    string
 	conn   *grpc.ClientConn
 	log    *slog.Logger
 	cancel context.CancelFunc
@@ -65,9 +67,13 @@ type Collector struct {
 
 // Collect starts to follow Hubble Relay at addr, or through dial.
 func Collect(addr string, dial func(context.Context) (net.Conn, error), log *slog.Logger) (*Collector, error) {
-	c := &Collector{log: log, seeded: make(chan struct{})}
+	return startCollector(addr, dial, insecure.NewCredentials(), flows.Cilium, log)
+}
+
+func startCollector(addr string, dial func(context.Context) (net.Conn, error), creds credentials.TransportCredentials, cni string, log *slog.Logger) (*Collector, error) {
+	c := &Collector{log: log, cni: cni, seeded: make(chan struct{})}
 	opts := []grpc.DialOption{
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(creds),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 5 * time.Minute, Timeout: 20 * time.Second}),
 	}
 	if dial != nil {
@@ -120,6 +126,7 @@ func (c *Collector) Traffic(ctx context.Context, start, end time.Time) (*flows.T
 		select {
 		case <-c.seeded:
 			t := c.store.read(start, end)
+			t.CNI = c.cni
 			if c.failure() != nil {
 				c.store.mu.Lock()
 				t.Until = c.store.last

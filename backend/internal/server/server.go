@@ -346,6 +346,10 @@ func (s *state) serveSuggest(w http.ResponseWriter, r *http.Request, ns string) 
 	if !ok {
 		return
 	}
+	if e.cni == flows.GKE {
+		fail(w, http.StatusNotImplemented, "policy suggestions are not supported on GKE Dataplane V2")
+		return
+	}
 	s.policyMu.Lock()
 	defer s.policyMu.Unlock()
 	if snap, ok := s.policies(w, e.cni); ok {
@@ -410,7 +414,7 @@ func (s *state) fill(e *entry) {
 	if e.since.IsZero() || e.since.After(e.end) {
 		e.since = e.end
 	}
-	if e.cni == flows.Cilium && len(e.links) > 0 {
+	if (e.cni == flows.Cilium || e.cni == flows.GKE) && len(e.links) > 0 {
 		s.policyMu.Lock()
 		defer s.policyMu.Unlock()
 		snap, err := s.read(e.cni)

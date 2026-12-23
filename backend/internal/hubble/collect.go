@@ -418,7 +418,7 @@ func (s *store) read(start, end time.Time) *flows.Traffic {
 			sum.merge(b)
 		}
 	}
-	out := &flows.Traffic{CNI: flows.Cilium, Links: make([]flows.Link, 0, len(sum.links)), Truncated: sum.partial, Since: s.first}
+	out := &flows.Traffic{Links: make([]flows.Link, 0, len(sum.links)), Truncated: sum.partial, Since: s.first}
 	if out.Since.Before(start) {
 		out.Since = start
 	}

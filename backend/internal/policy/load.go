@@ -159,9 +159,9 @@ type object struct {
 }
 
 // Load reads the cluster's workloads and the policies its network plugin
-// enforces: flows.Calico or flows.Cilium.
+// enforces.
 func Load(ctx context.Context, g kube.Getter, cni string) (*Snapshot, error) {
-	s := &Snapshot{cilium: cni == flows.Cilium, At: time.Now(), byName: map[string]*Workload{}, namespaces: map[string]map[string]string{}}
+	s := &Snapshot{cilium: cni == flows.Cilium || cni == flows.GKE, At: time.Now(), byName: map[string]*Workload{}, namespaces: map[string]map[string]string{}}
 
 	nss, err := list[object](ctx, g, "/api/v1/namespaces")
 	if err != nil {
@@ -197,14 +197,30 @@ func Load(ctx context.Context, g kube.Getter, cni string) (*Snapshot, error) {
 	s.addServices(svcs)
 
 	load := s.loadPolicies
-	if s.cilium {
+	switch cni {
+	case flows.Cilium:
 		load = s.loadCilium
+	case flows.GKE:
+		load = s.loadGKE
 	}
 	if err := load(ctx, g); err != nil {
 		return nil, err
 	}
-	s.loadAPIServer(ctx, g)
+	if cni != flows.GKE {
+		s.loadAPIServer(ctx, g)
+	}
 	return s, nil
+}
+
+func (s *Snapshot) loadGKE(ctx context.Context, g kube.Getter) error {
+	if err := s.parsePolicies(ctx, g, []collection{
+		{"/apis/networking.k8s.io/v1/networkpolicies", "NetworkPolicy", parseKubernetes},
+	}); err != nil {
+		return err
+	}
+	s.excludePodCIDRs()
+	s.Notes = append(s.Notes, "GKE Dataplane V2 analysis covers Kubernetes NetworkPolicy only. Other policy types and GKE-specific rules are not evaluated.")
+	return s.noteClusterPolicies(ctx, g)
 }
 
 func (s *Snapshot) addPods(pods []pod, saLabels map[string]map[string]string) {

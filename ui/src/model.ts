@@ -1,6 +1,6 @@
 import { CNI, Endpoint, Link, Policy } from './types';
 
-export const CNI_NAME: Record<CNI, string> = { calico: 'Calico', cilium: 'Cilium' };
+export const CNI_NAME: Record<CNI, string> = { calico: 'Calico', cilium: 'Cilium', 'gke-dataplane-v2': 'GKE Dataplane V2' };
 
 // What happened to the traffic. One pair of namespaces can have all three.
 export type State = 'allowed' | 'staged' | 'denied';
@@ -36,7 +36,7 @@ export interface Graph {
 }
 
 // Namespaces of Kubernetes, Calico and Cilium themselves.
-const SYSTEM = /^(kube-.*|calico-.*|tigera-.*|cilium(-.*)?)$/;
+const SYSTEM = /^(kube-.*|calico-.*|tigera-.*|gke-managed-.*|cilium(-.*)?)$/;
 export const isSystem = (ns?: string) => !!ns && SYSTEM.test(ns);
 
 const EXTERNAL_LABEL: Record<string, string> = { public: 'Internet', private: 'Private network', host: 'Cluster nodes', kubeapi: 'Kubernetes API' };

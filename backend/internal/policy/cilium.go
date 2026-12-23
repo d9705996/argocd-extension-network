@@ -94,6 +94,11 @@ func (s *Snapshot) loadCilium(ctx context.Context, g kube.Getter) error {
 	if err != nil {
 		return err
 	}
+	s.excludePodCIDRs()
+	return s.noteClusterPolicies(ctx, g)
+}
+
+func (s *Snapshot) excludePodCIDRs() {
 	for _, p := range s.Policies {
 		for _, r := range p.Rules {
 			if len(r.peer.nets) > 0 { // a plain policy's ipBlock
@@ -101,7 +106,6 @@ func (s *Snapshot) loadCilium(ctx context.Context, g kube.Getter) error {
 			}
 		}
 	}
-	return s.noteClusterPolicies(ctx, g)
 }
 
 type ciliumCIDR struct {

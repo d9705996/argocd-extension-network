@@ -64,6 +64,15 @@ func TestCiliumAccess(t *testing.T) {
 	}
 }
 
+func TestGKEPolicyExcludesPodIPsFromIPBlock(t *testing.T) {
+	s := loadCNI(t, cluster{
+		knpPath: {knp("db", "p", `{"podSelector":{},"ingress":[{"from":[{"ipBlock":{"cidr":"10.0.0.0/8"}},{"namespaceSelector":{"matchLabels":{"team":"a"}},"podSelector":{"matchLabels":{"app":"web"}}}]}]}`)},
+	}, flows.GKE)
+	if got := who(s, "db", "redis", 6379); got != "web/web" {
+		t.Fatalf("allowed pods = %q, want only the pod matched by selectors", got)
+	}
+}
+
 func TestCiliumInternet(t *testing.T) {
 	for rule, want := range map[string]string{
 		`{"toEntities":["world"]}`: "all", `{"toEntities":["all"]}`: "all", `{"toCIDR":["0.0.0.0/0"]}`: "all", `{"toFQDNs":[{"matchName":"example.com"}]}`: "some",
