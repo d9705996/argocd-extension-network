@@ -41,12 +41,13 @@ func run(log *slog.Logger) error {
 		kube.AllowedExecCommands = server.ParseList(v)
 	}
 	registry := &clusters.Registry{
-		Local:      &clusters.Cluster{Name: server.InClusterName, Kube: kc, Flows: local},
-		LocalURLs:  server.ParseList(env("ALLOWED_CLUSTER_URLS", server.InClusterURL)),
-		LocalNames: server.ParseList(env("ALLOWED_CLUSTER_NAMES", server.InClusterName)),
-		Remote:     os.Getenv("REMOTE_CLUSTERS") == "true",
-		Namespace:  env("ARGOCD_NAMESPACE", "argocd"),
-		Connect:    clusters.Connect(cfg, log),
+		Local:              &clusters.Cluster{Name: server.InClusterName, Kube: kc, Flows: local},
+		LocalURLs:          server.ParseList(env("ALLOWED_CLUSTER_URLS", server.InClusterURL)),
+		LocalNames:         server.ParseList(env("ALLOWED_CLUSTER_NAMES", server.InClusterName)),
+		Remote:             os.Getenv("REMOTE_CLUSTERS") == "true",
+		Namespace:          env("ARGOCD_NAMESPACE", "argocd"),
+		ConfigMapNamespace: os.Getenv("CLUSTER_CONFIGMAP_NAMESPACE"),
+		Connect:            clusters.Connect(cfg, log),
 	}
 	s := &server.Server{Kube: kc, Clusters: registry, Log: log}
 	log.Info("config", "remoteClusters", registry.Remote, "goldmane", cfg.Addr, "clientSecret", cfg.Namespace+"/"+cfg.Secret)

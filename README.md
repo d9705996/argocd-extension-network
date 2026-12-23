@@ -122,7 +122,11 @@ Without `calico-cluster`, the Network page combines the maps of the user's own a
 
 ![Cluster selector](docs/screenshots/second-cluster.png)
 
-Clusters registered in Argo CD can be shown as well. It is off by default, because the backend then uses the credentials in Argo CD's cluster secrets:
+Clusters registered in Argo CD can be shown as well. Remote support is off by default.
+
+To avoid access to Argo CD Secrets, set `CLUSTER_CONFIGMAP_NAMESPACE` to a namespace containing ConfigMaps labelled `keda.argocd-extension.io/cluster=true`. Each ConfigMap provides `name`, `server` and Argo CD-compatible `config` fields. Grant the backend only `list` access to these ConfigMaps, restrict who can write them, and use its own cloud workload identity with an appropriate credential plugin. The image includes `argocd-k8s-auth`. Set `REMOTE_CLUSTERS=true` and restrict `ALLOWED_EXEC_COMMANDS` to the required plugin.
+
+Alternatively, if `CLUSTER_CONFIGMAP_NAMESPACE` is unset, the backend uses the credentials in Argo CD's cluster Secrets:
 
 ```bash
 kubectl apply -f deploy/remote-clusters.yaml   # may list Secrets in the argocd namespace
@@ -131,7 +135,7 @@ kubectl -n argocd set env deploy/calico-argocd-backend REMOTE_CLUSTERS=true
 
 - Nothing is installed on the other cluster, and Goldmane or Hubble Relay stays internal: the backend reaches it through the cluster's API server, as `kubectl port-forward` does. An application's views show the cluster it is deployed to; the Network page has a selector.
 - If Argo CD's credentials there are not cluster-admin, they must permit what `deploy/backend.yaml` grants the backend at home (except Applications), and `get` and `create` on `pods/portforward` in the namespace of Goldmane (`calico-system`) or Hubble Relay (usually `kube-system`).
-- Bearer tokens, basic auth and client certificates work as they are. Credential plugins (EKS, GKE, AKS) must be in the backend's image, which has none, and its service account needs the cloud identity. `ALLOWED_EXEC_COMMANDS` limits which may run. This part is covered by unit tests only.
+- Bearer tokens, basic auth and client certificates work as they are. The image includes `argocd-k8s-auth`; other credential plugins must be added to it. Its service account needs the cloud identity. `ALLOWED_EXEC_COMMANDS` limits which may run. This part is covered by unit tests only.
 - Clusters are shown one at a time. Traffic between two of them appears in each as "Private network" or "Internet", since neither flow log knows the other side.
 - `calico-cluster` is one permission for all clusters: whoever has it sees every cluster on which they can see an application.
 
@@ -148,7 +152,8 @@ Argo CD checks `get` on the application, `invoke` on the extension, and that the
 - on GKE Dataplane V2, reads only the named managed Hubble client Secret to authenticate to Hubble Relay;
 - lists pods, namespaces, Services, service accounts and network policies of the cluster, to compare them with the traffic. No other Secrets, and no ConfigMaps but Goldmane's CA or `cilium-config`;
 - chooses the cluster by the application's destination, which Argo CD checked against the project, never by anything in the request. Each cluster has its own cache;
-- with other clusters enabled, can read all Secrets in the Argo CD namespace (RBAC can't narrow it down). It asks only for cluster secrets, and uses them only to read and to reach Goldmane or Hubble Relay;
+- in legacy Secret mode with other clusters enabled, can read all Secrets in the Argo CD namespace (RBAC can't narrow it down). It asks only for cluster secrets, and uses them only to read and to reach Goldmane or Hubble Relay;
+- with `CLUSTER_CONFIGMAP_NAMESPACE` set, reads labelled cluster ConfigMaps instead of Argo CD Secrets; cluster credentials can come from the backend's own workload identity;
 - writes nothing.
 
 ## Local development

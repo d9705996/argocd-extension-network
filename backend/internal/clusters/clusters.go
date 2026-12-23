@@ -1,10 +1,11 @@
 // Package clusters resolves an Argo CD destination to the cluster it names: the
 // one the backend runs in, or another one through the credentials Argo CD
-// stores in its cluster secrets.
+// stores in its cluster secrets or in non-secret ConfigMaps.
 //
 // Those credentials usually have wide rights. The backend only lists secrets
 // labelled argocd.argoproj.io/secret-type=cluster, and uses them to read (see
-// deploy/remote-clusters.yaml). Off unless enabled with REMOTE_CLUSTERS=true.
+// deploy/remote-clusters.yaml). ConfigMap mode avoids access to these secrets.
+// Remote support is off unless enabled with REMOTE_CLUSTERS=true.
 package clusters
 
 import (
@@ -25,13 +26,14 @@ var (
 	ErrRemoteDisabled = errors.New("only Argo CD's own cluster is shown, because remote clusters are not enabled in the extension's backend")
 	// ErrUnknownCluster: no Argo CD cluster secret matches the destination.
 	ErrUnknownCluster = errors.New("the cluster is not registered in Argo CD")
-	// ErrCredentials: the cluster secret can't be used.
-	ErrCredentials = errors.New("Argo CD's credentials for the cluster can't be used by the extension")
+	// ErrCredentials: the remote cluster configuration can't be used.
+	ErrCredentials = errors.New("the cluster's credentials can't be used by the extension")
 )
 
 const (
-	secretLabel = "argocd.argoproj.io/secret-type=cluster"
-	ttl         = 30 * time.Second // between looks at the cluster secrets
+	secretLabel    = "argocd.argoproj.io/secret-type=cluster"
+	configMapLabel = "keda.argocd-extension.io/cluster=true"
+	ttl            = 30 * time.Second
 )
 
 // Lister reads raw flows (goldmane.Client, or a fake in tests).
@@ -54,8 +56,9 @@ type Registry struct {
 	// How destinations refer to the local cluster.
 	LocalURLs, LocalNames map[string]bool
 
-	Remote    bool
-	Namespace string // Argo CD's, where its cluster secrets are
+	Remote             bool
+	Namespace          string // Argo CD's, where its cluster secrets are
+	ConfigMapNamespace string // non-secret cluster metadata; empty uses cluster Secrets
 	// Connect builds a remote cluster's clients.
 	Connect func(server string, cfg kube.RemoteConfig) (kube.Getter, Source, error)
 
@@ -105,25 +108,43 @@ func (r *Registry) refresh(ctx context.Context) error {
 	if time.Since(r.fetched) < ttl {
 		return nil
 	}
-	var list struct {
-		Items []struct {
-			Metadata struct {
-				Name string `json:"name"`
-			} `json:"metadata"`
-			Data map[string][]byte `json:"data"` // encoding/json decodes the base64
-		} `json:"items"`
-	}
-	path := "/api/v1/namespaces/" + url.PathEscape(r.Namespace) + "/secrets?labelSelector=" + url.QueryEscape(secretLabel)
-	if err := r.Local.Kube.Get(ctx, path, &list); err != nil {
-		return fmt.Errorf("list Argo CD's cluster secrets: %w", err)
-	}
-	r.secrets, r.fetched = nil, time.Now()
-	current := map[string]bool{}
-	for _, it := range list.Items {
-		s := secret{
-			id: it.Metadata.Name, server: string(it.Data["server"]), name: string(it.Data["name"]), config: it.Data["config"],
+	items := []secret{}
+	if r.ConfigMapNamespace != "" {
+		var list struct {
+			Items []struct {
+				Metadata struct {
+					Name string `json:"name"`
+				} `json:"metadata"`
+				Data map[string]string `json:"data"`
+			} `json:"items"`
 		}
-		r.secrets = append(r.secrets, s)
+		path := "/api/v1/namespaces/" + url.PathEscape(r.ConfigMapNamespace) + "/configmaps?labelSelector=" + url.QueryEscape(configMapLabel)
+		if err := r.Local.Kube.Get(ctx, path, &list); err != nil {
+			return fmt.Errorf("list cluster ConfigMaps: %w", err)
+		}
+		for _, it := range list.Items {
+			items = append(items, secret{id: it.Metadata.Name, server: it.Data["server"], name: it.Data["name"], config: []byte(it.Data["config"])})
+		}
+	} else {
+		var list struct {
+			Items []struct {
+				Metadata struct {
+					Name string `json:"name"`
+				} `json:"metadata"`
+				Data map[string][]byte `json:"data"` // encoding/json decodes the base64
+			} `json:"items"`
+		}
+		path := "/api/v1/namespaces/" + url.PathEscape(r.Namespace) + "/secrets?labelSelector=" + url.QueryEscape(secretLabel)
+		if err := r.Local.Kube.Get(ctx, path, &list); err != nil {
+			return fmt.Errorf("list Argo CD's cluster secrets: %w", err)
+		}
+		for _, it := range list.Items {
+			items = append(items, secret{id: it.Metadata.Name, server: string(it.Data["server"]), name: string(it.Data["name"]), config: it.Data["config"]})
+		}
+	}
+	r.secrets, r.fetched = items, time.Now()
+	current := map[string]bool{}
+	for _, s := range items {
 		current[s.id] = true
 	}
 	for id, c := range r.remotes {
