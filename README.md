@@ -98,7 +98,7 @@ GKE shows Hubble traffic and evaluates Kubernetes NetworkPolicies only. Policy s
 
 ## Installation
 
-The deployment examples target release `v0.2.0`. After publishing that release, its backend image is available from GHCR and its UI archive and checksum from [GitHub Releases](https://github.com/d9705996/argocd-extension-network/releases).
+The deployment examples target release `v0.2.1`. After publishing that release, its backend image is available from GHCR and its UI archive and checksum from [GitHub Releases](https://github.com/d9705996/argocd-extension-network/releases).
 
 1. **Backend:** set your image in `deploy/kustomization.yaml` and select the plugin-specific manifest for Argo CD's own cluster; then `kubectl apply -k deploy`.
 2. **Argo CD:** merge [`deploy/argocd-values.yaml`](deploy/argocd-values.yaml) into your Helm values.

@@ -33,6 +33,6 @@ server:
           - name: EXTENSION_NAME
             value: calico
           - name: EXTENSION_URL
-            value: https://github.com/d9705996/argocd-extension-network/releases/download/v0.2.0/extension-calico.tar
+            value: https://github.com/d9705996/argocd-extension-network/releases/download/v0.2.1/extension-calico.tar
           - name: EXTENSION_CHECKSUM_URL
-            value: https://github.com/d9705996/argocd-extension-network/releases/download/v0.2.0/checksums.txt
+            value: https://github.com/d9705996/argocd-extension-network/releases/download/v0.2.1/checksums.txt
